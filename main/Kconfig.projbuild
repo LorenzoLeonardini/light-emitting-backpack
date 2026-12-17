@@ -1,0 +1,76 @@
+menu "WiFi Configuration"
+
+    config ESP_WIFI_SSID
+        string "WiFi SSID"
+        default "myssid"
+        help
+            SSID (network name) for the example to connect to.
+
+    config ESP_WIFI_PASSWORD
+        string "WiFi Password"
+        default "mypassword"
+        help
+            WiFi password (WPA or WPA2) for the example to use.
+
+    config ESP_MAXIMUM_RETRY
+        int "Maximum retry"
+        default 5
+        help
+            Set the Maximum retry to avoid station reconnecting to the AP unlimited when the AP is really inexistent.
+
+endmenu
+
+
+menu "SIP Configuration"
+
+    config ESP_SIP_TRANSPORT
+        string "SIP transport"
+        default "udp"
+        help
+            SIP transport protocol
+
+    config ESP_SIP_USER
+        string "SIP user"
+        help
+            SIP user number
+
+    config ESP_SIP_PASSWORD
+        string "SIP password"
+        help
+            SIP user password
+
+    config ESP_SIP_SERVER
+        string "SIP server"
+        help
+            SIP server address
+
+    config ESP_SIP_SERVER_PORT
+        int "SIP port"
+        default 5060
+        help
+            SIP server port
+
+endmenu
+
+
+menu "LED strip configuration"
+
+    config ESP_LED_STRIP_PIN
+        int "GPIO pin number"
+        default 10
+        help
+            GPIO pin number
+
+    config ESP_LED_STRIP_NUMBER
+        int "Number of LEDs in the strip"
+        default 50
+        help
+            Number of LEDs in the strip
+
+    config ESP_LED_STRIP_INTENSITY
+        int "Single RGB channel max intensity"
+        default 20
+        help
+            Single RGB channel max intensity, must be < 255
+
+endmenu
