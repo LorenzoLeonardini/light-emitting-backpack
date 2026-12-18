@@ -157,6 +157,57 @@ static void authenticate(const www_authenticate_t *www_authenticate,
 	esp_rom_md5_final(out, &context);
 }
 
+static size_t gen_register_request(char *client_ip, uuid_t call_id,
+				   www_authenticate_t *www_authenticate,
+				   char *msg, size_t msg_len)
+{
+	char tag[6], branch[6];
+	esp_fill_random(tag, sizeof(tag));
+	esp_fill_random(branch, sizeof(branch));
+
+	size_t offset = snprintf(
+		msg, msg_len,
+		"REGISTER sip:%s:%d SIP/2.0\r\n"
+		"Via: SIP/2.0/UDP %s:31337;branch=z9hG4bK-" RNG_FORMAT "\r\n"
+		"From: <sip:%s@%s:%d>;tag=" RNG_FORMAT "\r\n"
+		"To: <sip:%s@%s:%d>\r\n"
+		"Contact: <sip:%s@%s:31337;transport=udp>\r\n"
+		"Max-Forwards: 70\r\n"
+		"Call-ID: " UUID_FORMAT "@%s:%s:%d\r\n"
+		"Expires: 60\r\n"
+		"User-Agent: LEB\r\n",
+		SERVER, PORT, /* REGISTER */
+		client_ip, RNG_BUF(branch), /* Via */
+		USERNAME, SERVER, PORT, RNG_BUF(tag), /* From */
+		USERNAME, SERVER, PORT, /* To */
+		USERNAME, client_ip, /* Contact */ /* Max-Forwards */
+		UUID2PRINT(call_id), USERNAME, SERVER, PORT /* Call-ID */
+	);
+
+	if (www_authenticate == NULL) {
+		return offset + snprintf(msg + offset, msg_len - offset,
+					 "CSeq: 1 REGISTER\r\n"
+					 "\r\n");
+	}
+
+	uint8_t digest[16];
+	authenticate(www_authenticate, "REGISTER", digest);
+	ESP_LOGW(TAG, "Authentication " HASH_FORMAT, HASH_BUF(digest));
+
+	return offset +
+	       snprintf(
+		       msg + offset, msg_len - offset,
+		       "CSeq: 2 REGISTER\r\n"
+		       "Authorization: Digest username=\"%s\", realm=\"%.*s\", nonce=\"%.*s\", uri=\"sip:%s:%d\", response=\"" HASH_FORMAT
+		       "\", algorithm=MD5\r\n"
+		       "\r\n",
+		       USERNAME, www_authenticate->realm_len,
+		       www_authenticate->realm, www_authenticate->nonce_len,
+		       www_authenticate->nonce, SERVER, PORT,
+		       HASH_BUF(digest) // Authorization
+	       );
+}
+
 void udp_client(char client_ip[16])
 {
 	int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
@@ -179,9 +230,6 @@ void udp_client(char client_ip[16])
 	struct timeval timeout = { .tv_sec = 2 };
 	setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
 
-	char tag[6], branch[6];
-	esp_fill_random(tag, sizeof(tag));
-	esp_fill_random(branch, sizeof(branch));
 	uuid_t call_id = { 0 };
 	uuid_create(call_id);
 
@@ -192,31 +240,12 @@ void udp_client(char client_ip[16])
 	};
 
 	char msg[2048];
-	snprintf(msg, sizeof(msg),
-		 "REGISTER sip:%s:%d SIP/2.0\r\n"
-		 "Via: SIP/2.0/UDP %s:31337;branch=z9hG4bK-" RNG_FORMAT "\r\n"
-		 "From: <sip:%s@%s:%d>;tag=" RNG_FORMAT "\r\n"
-		 "To: <sip:%s@%s:%d>\r\n"
-		 "Contact: <sip:%s@%s:31337;transport=udp>\r\n"
-		 "Max-Forwards: 70\r\n"
-		 "Call-ID: " UUID_FORMAT "@%s:%s:%d\r\n"
-		 "Expires: 60\r\n"
-		 "User-Agent: LEB\r\n"
-		 "CSeq: 1 REGISTER\r\n"
-		 "\r\n",
-		 SERVER, PORT, // REGISTER
-		 client_ip, RNG_BUF(branch), // Via
-		 USERNAME, SERVER, PORT, RNG_BUF(tag), // From
-		 USERNAME, SERVER, PORT, // To
-		 USERNAME, client_ip, // Contact
-		 // Max-Forwards
-		 UUID2PRINT(call_id), USERNAME, SERVER, PORT // Call-ID
-		 // ...
-	);
+	size_t msg_len = gen_register_request(client_ip, call_id, NULL, msg,
+					      sizeof(msg));
 
 	www_authenticate_t www_authenticate = { 0 };
 
-	if (sendto(sock, msg, strlen(msg), 0, (struct sockaddr *)&dest,
+	if (sendto(sock, msg, msg_len, 0, (struct sockaddr *)&dest,
 		   sizeof(dest)) < 0) {
 		ESP_LOGE(TAG, "sendto failed: errno %d, %s", errno,
 			 strerror(errno));
@@ -259,44 +288,12 @@ void udp_client(char client_ip[16])
 		}
 	}
 
-	uint8_t digest[16];
-	authenticate(&www_authenticate, "REGISTER", digest);
-	ESP_LOGW(TAG, "Authentication " HASH_FORMAT, HASH_BUF(digest));
-
 	// ========================================================
 
-	esp_fill_random(tag, sizeof(tag));
-	esp_fill_random(branch, sizeof(branch));
+	msg_len = gen_register_request(client_ip, call_id, &www_authenticate,
+				       msg, sizeof(msg));
 
-	snprintf(
-		msg, sizeof(msg),
-		"REGISTER sip:%s:%d SIP/2.0\r\n"
-		"Via: SIP/2.0/UDP %s:31337;branch=z9hG4bK-" RNG_FORMAT "\r\n"
-		"From: <sip:%s@%s:%d>;tag=" RNG_FORMAT "\r\n"
-		"To: <sip:%s@%s:%d>\r\n"
-		"Contact: <sip:%s@%s:31337;transport=udp>\r\n"
-		"Max-Forwards: 70\r\n"
-		"Call-ID: " UUID_FORMAT "@%s:%s:%d\r\n"
-		"Expires: 60\r\n"
-		"User-Agent: LEB\r\n"
-		"CSeq: 2 REGISTER\r\n"
-		"Authorization: Digest username=\"%s\", realm=\"%.*s\", nonce=\"%.*s\", uri=\"sip:%s:%d\", response=\"" HASH_FORMAT
-		"\", algorithm=MD5\r\n"
-		"\r\n",
-		SERVER, PORT, // REGISTER
-		client_ip, RNG_BUF(branch), // Via
-		USERNAME, SERVER, PORT, RNG_BUF(tag), // From
-		USERNAME, SERVER, PORT, // To
-		USERNAME, client_ip, // Contact
-		// Max-Forwards
-		UUID2PRINT(call_id), USERNAME, SERVER, PORT, // Call-ID
-		// ...
-		USERNAME, www_authenticate.realm_len, www_authenticate.realm,
-		www_authenticate.nonce_len, www_authenticate.nonce, SERVER,
-		PORT, HASH_BUF(digest) // Authorization
-	);
-
-	if (sendto(sock, msg, strlen(msg), 0, (struct sockaddr *)&dest,
+	if (sendto(sock, msg, msg_len, 0, (struct sockaddr *)&dest,
 		   sizeof(dest)) < 0) {
 		ESP_LOGE(TAG, "sendto failed: errno %d, %s", errno,
 			 strerror(errno));
