@@ -10,14 +10,17 @@
 #include "esp_netif_types.h"
 #include "esp_service.h"
 #include "esp_config_storage.h"
+#include "esp_wifi.h"
 #include "esp_wifi_service.h"
 #include "esp_wifi_service_profile_mgr.h"
+#include "esp_wifi_types_generic.h"
 #include "freertos/idf_additions.h"
 #include "freertos/projdefs.h"
 #include "portmacro.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 #define ESP_WIFI_SSID CONFIG_ESP_WIFI_SSID
 #define ESP_WIFI_PASS CONFIG_ESP_WIFI_PASSWORD
@@ -76,8 +79,27 @@ static void wifi_ip_event_handler(void *arg, esp_event_base_t event_base,
 	if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
 		ip_event_got_ip_t *event = (ip_event_got_ip_t *)event_data;
 
+		if (ip[0] != '\0') {
+			// there already is an existing IP address
+			// this should mean we lost WiFi connection and
+			// reconnected
+			// assert the IP address didn't change, otherwise the
+			// whole SIP session is broken
+			// if the assert fails, ESP32 crashes and resets. it's
+			// not ideal, I should find a better way to handle this,
+			// but it works :)
+			// TODO
+			char tmp[16];
+			snprintf(tmp, 16, IPSTR, IP2STR(&event->ip_info.ip));
+			assert(strcmp(tmp, ip) == 0);
+		}
 		snprintf(ip, 16, IPSTR, IP2STR(&event->ip_info.ip));
 		xEventGroupSetBits(s_wifi_event_group, WIFI_GOT_IP_BIT);
+	} else if (event_base == WIFI_EVENT &&
+		   event_id == WIFI_EVENT_STA_DISCONNECTED) {
+		xEventGroupClearBits(s_wifi_event_group, WIFI_GOT_IP_BIT);
+		// attempt reconnection
+		esp_wifi_connect();
 	}
 }
 
@@ -94,6 +116,10 @@ esp_err_t wifi_connect(char ip[16])
 		esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
 					   &wifi_ip_event_handler, ip),
 		TAG, "Register WiFi event handler");
+	ESP_RETURN_ON_ERROR_LED(esp_event_handler_register(
+					WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED,
+					&wifi_ip_event_handler, ip),
+				TAG, "Register WiFi event handler");
 
 	for (int attempt = 1; attempt <= ESP_MAXIMUM_RETRY; attempt++) {
 		ESP_LOGI(TAG, "Connecting to WiFi SSID:%s (attempt %d/%d)",
