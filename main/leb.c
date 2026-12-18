@@ -1,22 +1,11 @@
 #include "debug_led.h"
 #include "esp_err.h"
-#include "led_strip_rmt.h"
-#include "led_strip_types.h"
 #include "leds.h"
 #include "wifi.h"
 #include "nvs_flash.h"
 #include "udp.h"
 
 #define TAG "LEB"
-
-static led_strip_handle_t led_strip;
-static led_strip_config_t strip_config = {
-	.strip_gpio_num = 10,
-	.max_leds = 50,
-};
-static led_strip_rmt_config_t rtm_config = {
-	.resolution_hz = 10 * 1000 * 1000,
-};
 
 static esp_err_t init_nvs()
 {
