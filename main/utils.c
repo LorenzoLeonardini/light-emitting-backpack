@@ -1,9 +1,11 @@
 #include "utils.h"
 #include "esp_random.h"
 
-void uuid_create(uuid_t uuid)
+uuid_t uuid_create()
 {
-	esp_fill_random(uuid, sizeof(uint8_t) * 16);
-	uuid[6] = ((uuid[6] & 0xF) | 0x40);
-	uuid[8] = ((uuid[8] & 0b00111111) | 0b10000000);
+	uuid_t uuid = { 0 };
+	esp_fill_random(&uuid, sizeof(uuid_t));
+	uuid.d1 = (uuid.d1 & 0xFFFFFFFFFFFF0FFFULL) | 0x0000000000004000ULL;
+	uuid.d2 = (uuid.d2 & 0x3FFFFFFFFFFFFFFFULL) | 0x8000000000000000ULL;
+	return uuid;
 }

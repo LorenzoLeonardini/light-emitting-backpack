@@ -3,7 +3,7 @@ idf_component_register(SRCS
                           "leb.c"
                           "leds.c"
                           "picohttpparser.c"
-                          "udp.c"
+                          "sip.c"
                           "utils.c"
                           "wifi.c"
                        INCLUDE_DIRS "."

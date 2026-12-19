@@ -3,7 +3,7 @@
 #include "leds.h"
 #include "wifi.h"
 #include "nvs_flash.h"
-#include "udp.h"
+#include "sip.h"
 
 #define TAG "LEB"
 
@@ -37,12 +37,12 @@ void app_main(void)
 	ESP_ERROR_CHECK(init_nvs());
 
 	ESP_LOGI(TAG, "[ 4 ] Connect to WiFi");
-	char ip_address[16];
+	char ip_address[16] = { 0 };
 	ESP_ERROR_CHECK(init_wifi());
 	ESP_ERROR_CHECK(wifi_connect(ip_address));
 	ESP_LOGI(TAG, "Got IP: %s", ip_address);
 
-	udp_client(ip_address);
+	sip_client(ip_address);
 
 	// ESP_ERROR_CHECK(init_sip(&s_sip_service));
 	// sip_init();
