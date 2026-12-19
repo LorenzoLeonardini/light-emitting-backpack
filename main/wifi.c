@@ -13,6 +13,7 @@
 #include "esp_wifi.h"
 #include "esp_wifi_service.h"
 #include "esp_wifi_service_profile_mgr.h"
+#include "esp_wifi_service_selector.h"
 #include "esp_wifi_types_generic.h"
 #include "freertos/idf_additions.h"
 #include "freertos/projdefs.h"
@@ -37,6 +38,10 @@ EventGroupHandle_t s_wifi_event_group;
 static esp_config_storage_t s_wifi_store;
 static esp_wifi_service_profile_mgr_t s_wifi_profiles;
 static esp_wifi_service_t *s_wifi_service;
+
+static const esp_wifi_service_selector_cfg_t s_selector_cfg = {
+	.triggers_mask = ESP_WIFI_SERVICE_SELECTOR_TRIGGER_PROBE_FAILED,
+};
 
 esp_err_t init_wifi(void)
 {
@@ -63,6 +68,7 @@ esp_err_t init_wifi(void)
 	esp_wifi_service_config_t wifi_cfg = {
 		.name = "sip_wifi",
 		.profile_manager = s_wifi_profiles,
+		.selector_policy = &s_selector_cfg,
 	};
 	ESP_RETURN_ON_ERROR_LED(esp_wifi_service_create(&wifi_cfg,
 							&s_wifi_service),
