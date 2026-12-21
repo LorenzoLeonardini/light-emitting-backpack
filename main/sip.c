@@ -436,11 +436,11 @@ static void udp_rx_task(void *arg)
 {
 	char *buf = malloc(BUF_SIZE);
 	s_rx_tmp_buf = malloc(BUF_SIZE);
-	ssize_t rret;
-	size_t buflen = 0, prevbuflen = 0, status_msg_len = 0;
+	ssize_t buflen;
+	size_t status_msg_len = 0;
 
 	const char *method, *path, *status_msg;
-	int pret, minor_version, status;
+	int ret, minor_version, status;
 	struct phr_header headers[100];
 	size_t method_len, path_len, num_headers;
 
@@ -448,12 +448,12 @@ static void udp_rx_task(void *arg)
 		struct sockaddr_in source;
 		socklen_t slen = sizeof(source);
 
-		while ((rret = recvfrom(
-				s_sip_sock, buf + buflen, BUF_SIZE - buflen, 0,
-				(struct sockaddr *)&source, &slen)) == -1 &&
+		while ((buflen = recvfrom(s_sip_sock, buf, BUF_SIZE, 0,
+					  (struct sockaddr *)&source, &slen)) ==
+			       -1 &&
 		       errno == EINTR)
 			;
-		if (rret <= 0) {
+		if (buflen <= 0) {
 			ESP_LOGE(TAG, "recvfrom failed: errno %d, %s", errno,
 				 strerror(errno));
 			vTaskDelay(pdMS_TO_TICKS(100));
@@ -461,9 +461,7 @@ static void udp_rx_task(void *arg)
 		}
 
 		ESP_LOGI(TAG, "Received <<<<<<<<<<<<<<<<<<<<<<<<<<<<\n%.*s",
-			 rret, buf);
-		prevbuflen = buflen;
-		buflen += rret;
+			 buflen, buf);
 
 		// not enough bytes
 		if (buflen < 4)
@@ -471,57 +469,45 @@ static void udp_rx_task(void *arg)
 
 		num_headers = sizeof(headers) / sizeof(headers[0]);
 
-		// TODO: handle stuff that doesn't fit in the buffer
-
 		// packet starts with "SIP/" -> it's a response
 		if (buflen > 4 && buf[0] == 'S' && buf[1] == 'I' &&
 		    buf[2] == 'P' && buf[3] == '/') {
-			pret = phr_parse_response(buf, buflen, &minor_version,
-						  &status, &status_msg,
-						  &status_msg_len, headers,
-						  &num_headers, prevbuflen);
+			ret = phr_parse_response(buf, buflen, &minor_version,
+						 &status, &status_msg,
+						 &status_msg_len, headers,
+						 &num_headers, 0);
 
-			if (pret > 0) {
-				handle_response(status, headers, num_headers,
-						&source);
-				goto cleanup;
-			} else if (pret == -1) {
+			if (ret == -2) {
+				ESP_LOGE(
+					TAG,
+					"SIP response is too long and doesn't fit into the buffer. Ignoring it.");
+				continue;
+			}
+			if (ret < 0) {
 				ESP_LOGE(TAG, "SIP response parse error");
-				goto cleanup;
+				continue;
 			}
 
-			/* response is incomplete, continue the loop */
-			assert(pret == -2);
-			if (buflen == BUF_SIZE)
-				ESP_LOGE(
-					TAG,
-					"SIP response is too long and doesn't fit into the buffer");
+			handle_response(status, headers, num_headers, &source);
 		} else {
-			pret = phr_parse_request(buf, buflen, &method,
-						 &method_len, &path, &path_len,
-						 &minor_version, headers,
-						 &num_headers, prevbuflen);
-			if (pret > 0) {
-				goto cleanup;
-			} else if (pret == -1) {
-				ESP_LOGE(TAG, "SIP request parse error");
-				goto cleanup;
-			}
+			ret = phr_parse_request(buf, buflen, &method,
+						&method_len, &path, &path_len,
+						&minor_version, headers,
+						&num_headers, 0);
 
-			/* request is incomplete, continue the loop */
-			assert(pret == -2);
-			if (buflen == BUF_SIZE)
+			if (ret == -2) {
 				ESP_LOGE(
 					TAG,
-					"SIP request is too long and doesn't fit into the buffer");
+					"SIP request is too long and doesn't fit into the buffer. Ignoring it.");
+				continue;
+			}
+			if (ret < 0) {
+				ESP_LOGE(TAG, "SIP request parse error");
+				continue;
+			}
+
+			// TODO: handle request
 		}
-
-		continue;
-
-cleanup:
-		buflen = 0;
-		prevbuflen = 0;
-		status_msg_len = 0;
 	}
 
 	free(buf);
