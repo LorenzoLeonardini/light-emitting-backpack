@@ -1,6 +1,7 @@
 #include "sip.h"
 
 #include "FreeRTOSConfig.h"
+#include "debug_led.h"
 #include "freertos/idf_additions.h"
 #include "freertos/projdefs.h"
 #include "portmacro.h"
@@ -35,6 +36,8 @@
 #define MIN(x, y) (x < y ? x : y)
 
 #define BUF_SIZE 2048
+
+static bool s_connected = false;
 
 static void lowercase(char *buf, size_t buf_len)
 {
@@ -359,6 +362,10 @@ static void handle_registration_response(sip_session_list_t *session,
 					 struct sockaddr_in *source)
 {
 	if (status == 200) {
+		if (!s_connected) {
+			s_connected = true;
+			debug_off();
+		}
 		ESP_LOGI(TAG, "Registration refreshed successfully!");
 
 		remove_sip_session(session);
@@ -522,6 +529,9 @@ cleanup:
 
 void sip_client(char client_ip[16])
 {
+	s_connected = false;
+	debug_orange();
+
 	strncpy(s_client_ip, client_ip, sizeof(s_client_ip));
 
 	s_sip_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
