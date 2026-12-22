@@ -2,3 +2,4 @@
 /.cache
 /sdkconfig
 managed_components/
+.zed/settings.json

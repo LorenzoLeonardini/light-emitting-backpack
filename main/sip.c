@@ -2,6 +2,7 @@
 
 #include "FreeRTOSConfig.h"
 #include "debug_led.h"
+#include "esp_timer.h"
 #include "freertos/idf_additions.h"
 #include "freertos/projdefs.h"
 #include "portmacro.h"
@@ -14,7 +15,9 @@
 #include "picohttpparser.h"
 #include "sdkconfig.h"
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/errno.h>
@@ -173,6 +176,7 @@ typedef struct {
 	struct sockaddr_in dest;
 	size_t len;
 	uint8_t *data;
+	esp_timer_handle_t retx_timer;
 } udp_msg_t;
 
 static char s_client_ip[16];
@@ -206,7 +210,7 @@ static uint cseq()
 	return ret;
 }
 
-static size_t gen_register_request(char *client_ip, char *call_id,
+static size_t gen_register_request(char *client_ip, char *call_id, uint cseq_id,
 				   www_authenticate_t *www_authenticate,
 				   char *msg, size_t msg_len)
 {
@@ -237,7 +241,7 @@ static size_t gen_register_request(char *client_ip, char *call_id,
 		return offset + snprintf(msg + offset, msg_len - offset,
 					 "CSeq: %u REGISTER\r\n"
 					 "\r\n",
-					 cseq());
+					 cseq_id);
 	}
 
 	uint8_t digest[16];
@@ -250,7 +254,7 @@ static size_t gen_register_request(char *client_ip, char *call_id,
 		       "Authorization: Digest username=\"%s\", realm=\"%.*s\", nonce=\"%.*s\", uri=\"sip:%s:%d\", response=\"" HASH_FORMAT
 		       "\", algorithm=MD5\r\n"
 		       "\r\n",
-		       cseq(), //
+		       cseq_id, //
 		       USERNAME, www_authenticate->realm_len,
 		       www_authenticate->realm, www_authenticate->nonce_len,
 		       www_authenticate->nonce, SERVER, PORT,
@@ -329,15 +333,112 @@ static sip_session_list_t *add_sip_session(const char *fmt, ...)
 	return session;
 }
 
-static bool udp_send(const struct sockaddr_in *dest, const void *data,
-		     size_t len)
+#define RETX_IGNORE_LEN 512
+static _Atomic int retx_ignore[RETX_IGNORE_LEN];
+
+typedef struct {
+	esp_timer_handle_t timer;
+
+	uint retx_id;
+
+	struct sockaddr_in dest;
+	uint8_t *data;
+	size_t len;
+
+	int t1;
+	int t2;
+	int rep;
+} retx_ctx_t;
+
+void sip_retx_callback(void *arg)
 {
+	retx_ctx_t *ctx = (retx_ctx_t *)arg;
+	int ignore = atomic_load(&retx_ignore[ctx->retx_id % RETX_IGNORE_LEN]);
+
+	// this has been handled and doesn't need retransmission
+	if (ignore) {
+cleanup_timer:
+		esp_timer_delete(ctx->timer);
+		free(ctx->data);
+		free(ctx);
+		return;
+	}
+
+	if (ctx->t1 == ctx->t2) {
+		ctx->rep++;
+		if (ctx->rep == 5) {
+			ESP_LOGW(
+				TAG,
+				"UDP datagram has already been retransmitted plenty of times, deleting it.");
+			// i know, a goto, criminal
+			goto cleanup_timer;
+		}
+	} else {
+		ctx->t1 *= 2;
+		if (ctx->t1 > ctx->t2) {
+			ctx->t1 = ctx->t2;
+		}
+	}
+
+	if (esp_timer_start_once(ctx->timer, (uint64_t)ctx->t1 * 1000) !=
+	    ESP_OK) {
+		ESP_LOGE(TAG, "Cannot start retransmission timer");
+		// i know, a goto, criminal
+		goto cleanup_timer;
+	} else {
+		udp_msg_t msg = {
+			.dest = ctx->dest,
+			.len = ctx->len,
+			.data = ctx->data,
+			.retx_timer = ctx->timer,
+		};
+
+		ESP_LOGW(TAG, "UDP datagram retransmission (id %d)",
+			 ctx->retx_id);
+		xQueueSend(s_tx_queue, &msg, 0);
+	}
+}
+
+static bool udp_send(const struct sockaddr_in *dest, const void *data,
+		     size_t len, uint retx_id, int t1, int t2)
+{
+	uint8_t *buffer = malloc(len);
+	memcpy(buffer, data, len);
 	udp_msg_t msg = {
 		.dest = *dest,
 		.len = len,
-		.data = malloc(len),
+		.data = buffer,
+		.retx_timer = NULL,
 	};
-	memcpy(msg.data, data, len);
+
+	retx_ctx_t *ctx = calloc(1, sizeof(retx_ctx_t));
+	ctx->retx_id = retx_id;
+	ctx->dest = *dest;
+	ctx->data = buffer;
+	ctx->len = len;
+	ctx->t1 = t1;
+	ctx->t2 = t2;
+	atomic_store(&retx_ignore[retx_id % RETX_IGNORE_LEN], 0);
+
+	const esp_timer_create_args_t args = {
+		.callback = &sip_retx_callback,
+		.arg = ctx,
+		.name = "once",
+	};
+
+	if (esp_timer_create(&args, &ctx->timer) != ESP_OK) {
+		ESP_LOGE(TAG, "Cannot create retransmission timer");
+		free(ctx);
+	} else if (esp_timer_start_once(ctx->timer, (uint64_t)t1 * 1000) !=
+		   ESP_OK) {
+		ESP_LOGE(TAG, "Cannot start retransmission timer");
+		esp_timer_delete(ctx->timer);
+		free(ctx);
+	} else {
+		// Let's create the retx stuff
+		msg.retx_timer = ctx->timer;
+	}
+
 	return xQueueSend(s_tx_queue, &msg, 0) == pdTRUE;
 }
 
@@ -354,7 +455,10 @@ static void udp_tx_task(void *arg)
 			ESP_LOGE(TAG, "sendto failed: errno %d, %s", errno,
 				 strerror(errno));
 		}
-		free(msg.data);
+		// this prevents leaking memory when a timer fails to start
+		if (msg.retx_timer == NULL) {
+			free(msg.data);
+		}
 	}
 }
 
@@ -389,10 +493,11 @@ static void handle_registration_response(sip_session_list_t *session,
 		}
 	}
 
+	uint cseq_id = cseq();
 	size_t msg_len = gen_register_request(s_client_ip, session->call_id,
-					      &www_authenticate, s_rx_tmp_buf,
-					      BUF_SIZE);
-	udp_send(source, s_rx_tmp_buf, msg_len);
+					      cseq_id, &www_authenticate,
+					      s_rx_tmp_buf, BUF_SIZE);
+	udp_send(source, s_rx_tmp_buf, msg_len, cseq_id, 500, 4000);
 }
 
 static void handle_response(int status, struct phr_header *headers,
@@ -400,6 +505,7 @@ static void handle_response(int status, struct phr_header *headers,
 {
 	const char *call_id_buf = NULL;
 	size_t call_id_buf_len = 0;
+	uint cseq_id;
 
 	for (int i = 0; i < num_headers; i++) {
 		lowercase((char *)headers[i].name, headers[i].name_len);
@@ -410,8 +516,13 @@ static void handle_response(int status, struct phr_header *headers,
 		    strncmp(headers[i].name, "call-id", 7) == 0) {
 			call_id_buf = headers[i].value;
 			call_id_buf_len = headers[i].value_len;
+		} else if (headers[i].name_len == 4 &&
+			   strncmp(headers[i].name, "cseq", 4) == 0) {
+			sscanf(headers[i].value, "%u", &cseq_id);
 		}
 	}
+
+	atomic_store(&retx_ignore[cseq_id % RETX_IGNORE_LEN], 1);
 
 	if (call_id_buf == NULL) {
 		ESP_LOGE(TAG, "Received SIP response with no Call-ID header");
@@ -562,10 +673,12 @@ void sip_client(char client_ip[16])
 					USERNAME, SERVER, PORT);
 		session->status = REGISTRATION;
 
-		size_t msg_len = gen_register_request(
-			client_ip, session->call_id, NULL, msg, sizeof(msg));
+		uint cseq_id = cseq();
+		size_t msg_len = gen_register_request(client_ip,
+						      session->call_id, cseq_id,
+						      NULL, msg, sizeof(msg));
 
-		udp_send(&dest, msg, msg_len);
+		udp_send(&dest, msg, msg_len, cseq_id, 500, 4000);
 
 		vTaskDelay(pdMS_TO_TICKS(55000));
 	}
