@@ -272,6 +272,10 @@ static void remove_sip_session(sip_session_list_t *session)
 	while (cur->next != session) {
 		cur = cur->next;
 	}
+	// session doesn't seem to be inside the list
+	if (cur == NULL) {
+		return;
+	}
 	cur->next = session->next;
 	free(session);
 	xSemaphoreGive(s_lock);
