@@ -2,13 +2,13 @@
 
 // TODO: handle cancel
 // TODO: rate limit
-// TODO: handle INFO (oob dtmf)
 
 #include "FreeRTOSConfig.h"
 #include "debug_led.h"
 #include "esp_timer.h"
 #include "freertos/idf_additions.h"
 #include "freertos/projdefs.h"
+#include "leds.h"
 #include "portmacro.h"
 #include "utils.h"
 #include "esp_log.h"
@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/errno.h>
+#include <sys/types.h>
 
 #define TAG "SIP"
 #define SERVER CONFIG_ESP_SIP_SERVER
@@ -204,6 +205,8 @@ typedef struct sip_session_list_t {
 	char call_id[256];
 	// TODO tags & co, don't remember what i need
 	sip_session_status_t status;
+	uint8_t *session_data;
+
 	struct sip_session_list_t *next;
 } sip_session_list_t;
 
@@ -280,6 +283,9 @@ static void remove_sip_session(sip_session_list_t *session)
 	xSemaphoreTake(s_lock, portMAX_DELAY);
 	if (session == s_sip_session_list) {
 		s_sip_session_list = NULL;
+		if (session->session_data != NULL) {
+			free(session->session_data);
+		}
 		free(session);
 		xSemaphoreGive(s_lock);
 		return;
@@ -294,6 +300,9 @@ static void remove_sip_session(sip_session_list_t *session)
 		return;
 	}
 	cur->next = session->next;
+	if (session->session_data != NULL) {
+		free(session->session_data);
+	}
 	free(session);
 	xSemaphoreGive(s_lock);
 }
@@ -528,7 +537,8 @@ static void handle_registration_response(sip_session_list_t *session,
 }
 
 static void handle_response(int status, struct phr_header *headers,
-			    size_t num_headers, struct sockaddr_in *source)
+			    size_t num_headers, const char *body,
+			    struct sockaddr_in *source)
 {
 	const char *call_id_buf = NULL;
 	size_t call_id_buf_len = 0;
@@ -685,7 +695,7 @@ static void handle_invite(struct phr_header *headers, size_t num_headers,
 			decline_call(headers, num_headers, source);
 			return;
 		} else if (session->status == ANSWERING) {
-			// TODO: answer
+			send_ok_response(headers, num_headers, source, true);
 			return;
 		} else {
 			ESP_LOGE(TAG, "We are in an inconsistent invite state");
@@ -726,6 +736,10 @@ static void handle_invite(struct phr_header *headers, size_t num_headers,
 	}
 
 	session->status = ANSWERING;
+	session->session_data = calloc(1, 256);
+	session->session_data[0] = snprintf((char *)(session->session_data + 1),
+					    255, "%d", caller);
+	set_leds((void *)session->session_data + 1, session->session_data[0]);
 	send_ok_response(headers, num_headers, source, true);
 }
 
@@ -767,9 +781,60 @@ static void handle_ack(struct phr_header *headers, size_t num_headers,
 	}
 }
 
+static void handle_info(struct phr_header *headers, size_t num_headers,
+			const char *body, struct sockaddr_in *source,
+			const char *call_id, size_t call_id_len)
+{
+	sip_session_list_t *session = find_sip_session(call_id, call_id_len);
+	if (!session) {
+		ESP_LOGE(TAG, "Received INFO packet for non-existing session");
+		return;
+	}
+	if (session->status != IN_CALL) {
+		ESP_LOGE(TAG, "Received INFO packet in an inconsistent state");
+		return;
+	}
+
+	const char *content_type_buf = NULL;
+	size_t content_type_buf_len = 0;
+
+	for (int i = 0; i < num_headers; i++) {
+		if (HDRCMP(headers[i].name, "content-type")) {
+			content_type_buf = headers[i].value;
+			content_type_buf_len = headers[i].value_len;
+			break;
+		}
+	}
+
+	if (content_type_buf == NULL) {
+		ESP_LOGE(TAG, "Received INFO packet with NO content-type");
+		// TODO: probably should not ignore
+		return;
+	}
+
+	if (!HDRCMP(content_type_buf, "application/dtmf-relay")) {
+		ESP_LOGE(TAG,
+			 "Received INFO packet with an unknown content-type");
+		// TODO: probably should not ignore
+		return;
+	}
+
+	int signal = -1;
+	sscanf(body, "Signal=%d", &signal);
+	if (session->session_data[0] < 255) {
+		session->session_data[0] +=
+			snprintf((char *)session->session_data +
+					 session->session_data[0] + 1,
+				 255 - session->session_data[0], "%d", signal);
+	}
+	set_leds(session->session_data + 1, session->session_data[0]);
+
+	send_ok_response(headers, num_headers, source, false);
+}
+
 static void handle_request(const char *method, size_t method_len,
 			   struct phr_header *headers, size_t num_headers,
-			   struct sockaddr_in *source)
+			   const char *body, struct sockaddr_in *source)
 {
 	const char *call_id_buf = NULL;
 	size_t call_id_buf_len = 0;
@@ -807,6 +872,9 @@ static void handle_request(const char *method, size_t method_len,
 		handle_bye(headers, num_headers, source, call_id_buf,
 			   call_id_buf_len);
 		return;
+	} else if (HDRCMP(method, "INFO")) {
+		handle_info(headers, num_headers, body, source, call_id_buf,
+			    call_id_buf_len);
 	}
 
 	sip_session_list_t *session =
@@ -875,7 +943,8 @@ static void udp_rx_task(void *arg)
 				continue;
 			}
 
-			handle_response(status, headers, num_headers, &source);
+			handle_response(status, headers, num_headers, buf + ret,
+					&source);
 		} else {
 			ret = phr_parse_request(buf, buflen, &method,
 						&method_len, &path, &path_len,
@@ -894,7 +963,7 @@ static void udp_rx_task(void *arg)
 			}
 
 			handle_request(method, method_len, headers, num_headers,
-				       &source);
+				       buf + ret, &source);
 		}
 	}
 

@@ -1,9 +1,14 @@
 #include "leds.h"
 #include "debug_led.h"
 #include "esp_err.h"
+#include "esp_random.h"
+#include "esp_rom_md5.h"
 #include "freertos/idf_additions.h"
 #include "led_strip.h"
 #include "sdkconfig.h"
+#include <stdint.h>
+#include <stdio.h>
+#include <sys/types.h>
 
 #define TAG "Led Strip"
 
@@ -65,4 +70,56 @@ esp_err_t init_led_strip()
 	led_strip_clear(led_strip);
 
 	return ESP_OK;
+}
+
+void random_led_strip()
+{
+	for (int i = 0; i < LED_N; i++) {
+		led_strip_set_pixel(led_strip, i,
+				    esp_random() % (INTENSITY + 1),
+				    esp_random() % (INTENSITY + 1),
+				    esp_random() % (INTENSITY + 1));
+	}
+	led_strip_refresh(led_strip);
+}
+
+typedef struct {
+	uint8_t hash[16];
+	md5_context_t context;
+	uint8_t pointer;
+} led_hash_generator_t;
+
+uint8_t led_hash_next(led_hash_generator_t *generator)
+{
+	if (generator->pointer >= sizeof(generator->hash)) {
+		esp_rom_md5_update(&generator->context, generator->hash,
+				   sizeof(generator->hash));
+		esp_rom_md5_final(generator->hash, &generator->context);
+		generator->pointer = 0;
+	}
+
+	return generator->hash[generator->pointer++] * INTENSITY / 255;
+}
+
+void led_hash_generator_init(led_hash_generator_t *generator, const void *data,
+			     size_t len)
+{
+	esp_rom_md5_init(&generator->context);
+	esp_rom_md5_update(&generator->context, data, len);
+	esp_rom_md5_final(generator->hash, &generator->context);
+	generator->pointer = 0;
+}
+
+void set_leds(const void *data, size_t len)
+{
+	led_hash_generator_t generator = { 0 };
+
+	led_hash_generator_init(&generator, data, len);
+
+	for (int i = 0; i < LED_N; i++) {
+		led_strip_set_pixel(led_strip, i, led_hash_next(&generator),
+				    led_hash_next(&generator),
+				    led_hash_next(&generator));
+	}
+	led_strip_refresh(led_strip);
 }

@@ -32,6 +32,7 @@ void app_main(void)
 
 	ESP_LOGI(TAG, "[ 2 ] Initialize LED strip");
 	ESP_ERROR_CHECK(init_led_strip());
+	random_led_strip();
 
 	ESP_LOGI(TAG, "[ 3 ] Initialize NVS and the media adapter");
 	ESP_ERROR_CHECK(init_nvs());
