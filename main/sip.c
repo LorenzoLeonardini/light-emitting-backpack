@@ -38,6 +38,8 @@
 
 #define MIN(x, y) (x < y ? x : y)
 
+#define HDRCMP(x, y) (x##_len == strlen(y) && strncmp(x, y, strlen(y)) == 0)
+
 #define BUF_SIZE 2048
 
 static bool s_connected = false;
@@ -64,13 +66,13 @@ static void save_www_authenticate_value(www_authenticate_t *out,
 					const char *name, size_t name_len,
 					const char *value, size_t value_len)
 {
-	if (name_len == 5 && strncmp(name, "realm", 5) == 0) {
+	if (HDRCMP(name, "realm")) {
 		out->realm_len = MIN(value_len, sizeof(out->realm));
 		strncpy(out->realm, value, out->realm_len);
-	} else if (name_len == 5 && strncmp(name, "nonce", 5) == 0) {
+	} else if (HDRCMP(name, "nonce")) {
 		out->nonce_len = MIN(value_len, sizeof(out->nonce));
 		strncpy(out->nonce, value, out->nonce_len);
-	} else if (name_len == 9 && strncmp(name, "algorithm", 9) == 0) {
+	} else if (HDRCMP(name, "algorithm")) {
 		out->algorithm_len = MIN(value_len, sizeof(out->algorithm));
 		strncpy(out->algorithm, value, out->algorithm_len);
 	}
@@ -186,6 +188,9 @@ static QueueHandle_t s_tx_queue;
 typedef enum {
 	NONE = 0,
 	REGISTRATION,
+	DECLINING,
+	ANSWERING,
+	IN_CALL,
 } sip_session_status_t;
 
 typedef struct sip_session_list_t {
@@ -334,12 +339,14 @@ static sip_session_list_t *add_sip_session(const char *fmt, ...)
 }
 
 #define RETX_IGNORE_LEN 512
-static _Atomic int retx_ignore[RETX_IGNORE_LEN];
+static _Atomic int retx_req_ignore[RETX_IGNORE_LEN];
+static _Atomic int retx_res_ignore[RETX_IGNORE_LEN];
 
 typedef struct {
 	esp_timer_handle_t timer;
 
 	uint retx_id;
+	bool is_req;
 
 	struct sockaddr_in dest;
 	uint8_t *data;
@@ -353,7 +360,14 @@ typedef struct {
 void sip_retx_callback(void *arg)
 {
 	retx_ctx_t *ctx = (retx_ctx_t *)arg;
-	int ignore = atomic_load(&retx_ignore[ctx->retx_id % RETX_IGNORE_LEN]);
+	int ignore;
+	if (ctx->is_req) {
+		ignore = atomic_load(
+			&retx_req_ignore[ctx->retx_id % RETX_IGNORE_LEN]);
+	} else {
+		ignore = atomic_load(
+			&retx_res_ignore[ctx->retx_id % RETX_IGNORE_LEN]);
+	}
 
 	// this has been handled and doesn't need retransmission
 	if (ignore) {
@@ -400,7 +414,7 @@ cleanup_timer:
 }
 
 static bool udp_send(const struct sockaddr_in *dest, const void *data,
-		     size_t len, uint retx_id, int t1, int t2)
+		     size_t len, bool is_req, uint retx_id, int t1, int t2)
 {
 	uint8_t *buffer = malloc(len);
 	memcpy(buffer, data, len);
@@ -413,13 +427,17 @@ static bool udp_send(const struct sockaddr_in *dest, const void *data,
 
 	retx_ctx_t *ctx = calloc(1, sizeof(retx_ctx_t));
 	ctx->retx_id = retx_id;
+	ctx->is_req = is_req;
 	ctx->dest = *dest;
 	ctx->data = buffer;
 	ctx->len = len;
 	ctx->t1 = t1;
 	ctx->t2 = t2;
-	atomic_store(&retx_ignore[retx_id % RETX_IGNORE_LEN], 0);
-
+	if (is_req) {
+		atomic_store(&retx_req_ignore[retx_id % RETX_IGNORE_LEN], 0);
+	} else {
+		atomic_store(&retx_res_ignore[retx_id % RETX_IGNORE_LEN], 0);
+	}
 	const esp_timer_create_args_t args = {
 		.callback = &sip_retx_callback,
 		.arg = ctx,
@@ -485,8 +503,7 @@ static void handle_registration_response(sip_session_list_t *session,
 	www_authenticate_t www_authenticate = { 0 };
 
 	for (int i = 0; i < num_headers; i++) {
-		if (headers[i].name_len == 16 &&
-		    strncmp(headers[i].name, "www-authenticate", 16) == 0) {
+		if (HDRCMP(headers[i].name, "www-authenticate")) {
 			parse_www_authenticate(headers[i].value,
 					       headers[i].value_len,
 					       &www_authenticate);
@@ -497,7 +514,7 @@ static void handle_registration_response(sip_session_list_t *session,
 	size_t msg_len = gen_register_request(s_client_ip, session->call_id,
 					      cseq_id, &www_authenticate,
 					      s_rx_tmp_buf, BUF_SIZE);
-	udp_send(source, s_rx_tmp_buf, msg_len, cseq_id, 500, 4000);
+	udp_send(source, s_rx_tmp_buf, msg_len, true, cseq_id, 500, 4000);
 }
 
 static void handle_response(int status, struct phr_header *headers,
@@ -512,17 +529,15 @@ static void handle_response(int status, struct phr_header *headers,
 	}
 
 	for (int i = 0; i < num_headers; i++) {
-		if (headers[i].name_len == 7 &&
-		    strncmp(headers[i].name, "call-id", 7) == 0) {
+		if (HDRCMP(headers[i].name, "call-id")) {
 			call_id_buf = headers[i].value;
 			call_id_buf_len = headers[i].value_len;
-		} else if (headers[i].name_len == 4 &&
-			   strncmp(headers[i].name, "cseq", 4) == 0) {
+		} else if (HDRCMP(headers[i].name, "cseq")) {
 			sscanf(headers[i].value, "%u", &cseq_id);
 		}
 	}
 
-	atomic_store(&retx_ignore[cseq_id % RETX_IGNORE_LEN], 1);
+	atomic_store(&retx_req_ignore[cseq_id % RETX_IGNORE_LEN], 1);
 
 	if (call_id_buf == NULL) {
 		ESP_LOGE(TAG, "Received SIP response with no Call-ID header");
@@ -544,6 +559,174 @@ static void handle_response(int status, struct phr_header *headers,
 	} else {
 		// TODO
 		ESP_LOGE(TAG, "YAY RESPONSE");
+	}
+}
+
+static void decline_call(struct phr_header *headers, size_t num_headers,
+			 struct sockaddr_in *source)
+{
+	char tag[6];
+	esp_fill_random(tag, sizeof(tag));
+	uint cseq_id;
+
+	const char *via_buf = NULL, *from_buf = NULL, *to_buf = NULL,
+		   *call_id_buf = NULL, *cseq_buf = NULL;
+	size_t via_buf_len = 0, from_buf_len = 0, to_buf_len = 0,
+	       call_id_buf_len = 0, cseq_buf_len = 0;
+
+	for (int i = 0; i < num_headers; i++) {
+		if (HDRCMP(headers[i].name, "via")) {
+			via_buf = headers[i].value;
+			via_buf_len = headers[i].value_len;
+		} else if (HDRCMP(headers[i].name, "from")) {
+			from_buf = headers[i].value;
+			from_buf_len = headers[i].value_len;
+		} else if (HDRCMP(headers[i].name, "to")) {
+			to_buf = headers[i].value;
+			to_buf_len = headers[i].value_len;
+		} else if (HDRCMP(headers[i].name, "call-id")) {
+			call_id_buf = headers[i].value;
+			call_id_buf_len = headers[i].value_len;
+		} else if (HDRCMP(headers[i].name, "cseq")) {
+			cseq_buf = headers[i].value;
+			cseq_buf_len = headers[i].value_len;
+			sscanf(headers[i].value, "%u", &cseq_id);
+		}
+	}
+
+	size_t len = snprintf(s_rx_tmp_buf, BUF_SIZE,
+			      "SIP/2.0 603 Decline\r\n"
+			      "Via: %.*s\r\n"
+			      "From: %.*s\r\n"
+			      "To: %.*s;tag=" RNG_FORMAT "\r\n"
+			      "Call-ID: %.*s\r\n"
+			      "CSeq: %.*s\r\n"
+			      "User-Agent: LEB\r\n",
+			      via_buf_len, via_buf, /* Via */
+			      from_buf_len, from_buf, /* From */
+			      to_buf_len, to_buf, RNG_BUF(tag), /* To */
+			      call_id_buf_len, call_id_buf, /* Call-ID */
+			      cseq_buf_len, cseq_buf // Cseq
+	);
+
+	udp_send(source, s_rx_tmp_buf, len, false, cseq_id, 500, 4000);
+}
+
+static void handle_invite(struct phr_header *headers, size_t num_headers,
+			  struct sockaddr_in *source, const char *call_id,
+			  size_t call_id_len)
+{
+	// let's look at the current session state, in case we are getting a
+	// retransmission
+	sip_session_list_t *session = find_sip_session(call_id, call_id_len);
+	if (session) {
+		if (session->status == DECLINING) {
+			decline_call(headers, num_headers, source);
+			return;
+		} else if (session->status == ANSWERING) {
+			// TODO: answer
+			return;
+		} else {
+			ESP_LOGE(TAG, "We are in an inconsistent invite state");
+			remove_sip_session(session);
+		}
+	}
+
+	session = add_sip_session("%.*s", call_id_len, call_id);
+
+	const char *sip_number;
+	int caller = -1;
+
+	for (int i = 0; i < num_headers; i++) {
+		if (HDRCMP(headers[i].name, "from")) {
+			// parse caller
+			sip_number = strnstr(headers[i].value,
+					     "sip:", headers[i].value_len);
+			if (sip_number) {
+				sscanf(sip_number, "sip:%d", &caller);
+			}
+			break;
+		}
+	}
+
+	if (caller == -1) {
+		ESP_LOGE(TAG, "Cannot parse caller number");
+		session->status = DECLINING;
+		decline_call(headers, num_headers, source);
+		return;
+	}
+
+	ESP_LOGW(TAG, "Receiving call from %d", caller);
+	session->status = DECLINING;
+	decline_call(headers, num_headers, source);
+}
+
+static void handle_ack(struct phr_header *headers, size_t num_headers,
+		       struct sockaddr_in *source, const char *call_id,
+		       size_t call_id_len)
+{
+	sip_session_list_t *session = find_sip_session(call_id, call_id_len);
+	if (session) {
+		remove_sip_session(session);
+	}
+
+	uint cseq_id = 0;
+	for (int i = 0; i < num_headers; i++) {
+		if (HDRCMP(headers[i].name, "cseq")) {
+			sscanf(headers[i].value, "%u", &cseq_id);
+		}
+	}
+
+	if (cseq_id) {
+		atomic_store(&retx_res_ignore[cseq_id % RETX_IGNORE_LEN], 1);
+	}
+}
+
+static void handle_request(const char *method, size_t method_len,
+			   struct phr_header *headers, size_t num_headers,
+			   struct sockaddr_in *source)
+{
+	const char *call_id_buf = NULL;
+	size_t call_id_buf_len = 0;
+	uint cseq_id;
+
+	for (int i = 0; i < num_headers; i++) {
+		lowercase((char *)headers[i].name, headers[i].name_len);
+	}
+
+	for (int i = 0; i < num_headers; i++) {
+		if (HDRCMP(headers[i].name, "call-id")) {
+			call_id_buf = headers[i].value;
+			call_id_buf_len = headers[i].value_len;
+		} else if (HDRCMP(headers[i].name, "cseq")) {
+			sscanf(headers[i].value, "%u", &cseq_id);
+		}
+	}
+
+	if (call_id_buf == NULL) {
+		ESP_LOGE(TAG, "Received SIP request with no Call-ID header");
+		return;
+	}
+
+	if (HDRCMP(method, "ACK")) {
+		handle_ack(headers, num_headers, source, call_id_buf,
+			   call_id_buf_len);
+		return;
+	}
+
+	if (HDRCMP(method, "INVITE")) {
+		handle_invite(headers, num_headers, source, call_id_buf,
+			      call_id_buf_len);
+		return;
+	}
+
+	sip_session_list_t *session =
+		find_sip_session(call_id_buf, call_id_buf_len);
+
+	if (session == NULL) {
+		ESP_LOGE(TAG,
+			 "Received SIP request for a non-existing Call-ID");
+		return;
 	}
 }
 
@@ -621,7 +804,8 @@ static void udp_rx_task(void *arg)
 				continue;
 			}
 
-			// TODO: handle request
+			handle_request(method, method_len, headers, num_headers,
+				       &source);
 		}
 	}
 
@@ -678,7 +862,7 @@ void sip_client(char client_ip[16])
 						      session->call_id, cseq_id,
 						      NULL, msg, sizeof(msg));
 
-		udp_send(&dest, msg, msg_len, cseq_id, 500, 4000);
+		udp_send(&dest, msg, msg_len, true, cseq_id, 500, 4000);
 
 		vTaskDelay(pdMS_TO_TICKS(55000));
 	}
