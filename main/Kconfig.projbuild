@@ -50,6 +50,18 @@ menu "SIP Configuration"
         help
             SIP server port
 
+    config ESP_SIP_ADMIN_EXTENSION
+        int "Extension number of the admin"
+        default 1000
+        help
+            Extension number of the admin - bypassing all locks
+
+    config ESP_SIP_REGISTRATION_EXPIRATION
+        int "Number of seconds before the client registration expires"
+        default 60
+        help
+            Number of seconds before the client registration expires
+
 endmenu
 
 

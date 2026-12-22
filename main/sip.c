@@ -1,5 +1,10 @@
 #include "sip.h"
 
+// TODO: handle cancel
+// TODO: handle bye (both ways i guess?)
+// TODO: rate limit
+// TODO: handle INFO (oob dtmf)
+
 #include "FreeRTOSConfig.h"
 #include "debug_led.h"
 #include "esp_timer.h"
@@ -27,6 +32,9 @@
 #define PORT CONFIG_ESP_SIP_SERVER_PORT
 #define USERNAME CONFIG_ESP_SIP_USER
 #define PASSWORD CONFIG_ESP_SIP_PASSWORD
+
+#define ADMIN_EXTENSION CONFIG_ESP_SIP_ADMIN_EXTENSION
+#define REGISTRATION_EXPIRATION CONFIG_ESP_SIP_REGISTRATION_EXPIRATION
 
 #define RNG_FORMAT "%02x%02x%02x%02x%02x%02x"
 #define RNG_BUF(x) x[0], x[1], x[2], x[3], x[4], x[5]
@@ -232,14 +240,15 @@ static size_t gen_register_request(char *client_ip, char *call_id, uint cseq_id,
 		"Contact: <sip:%s@%s:31337;transport=udp>\r\n"
 		"Max-Forwards: 70\r\n"
 		"Call-ID: %s\r\n"
-		"Expires: 60\r\n"
+		"Expires: %d\r\n"
 		"User-Agent: LEB\r\n",
 		SERVER, PORT, /* REGISTER */
 		client_ip, RNG_BUF(branch), /* Via */
 		USERNAME, SERVER, PORT, RNG_BUF(tag), /* From */
 		USERNAME, SERVER, PORT, /* To */
 		USERNAME, client_ip, /* Contact */ /* Max-Forwards */
-		call_id /* Call-ID */
+		call_id, /* Call-ID */
+		REGISTRATION_EXPIRATION /* Expiration */
 	);
 
 	if (www_authenticate == NULL) {
@@ -612,6 +621,56 @@ static void decline_call(struct phr_header *headers, size_t num_headers,
 	udp_send(source, s_rx_tmp_buf, len, false, cseq_id, 500, 4000);
 }
 
+static void answer_call(struct phr_header *headers, size_t num_headers,
+			struct sockaddr_in *source)
+{
+	char tag[6];
+	esp_fill_random(tag, sizeof(tag));
+	uint cseq_id;
+
+	const char *via_buf = NULL, *from_buf = NULL, *to_buf = NULL,
+		   *call_id_buf = NULL, *cseq_buf = NULL;
+	size_t via_buf_len = 0, from_buf_len = 0, to_buf_len = 0,
+	       call_id_buf_len = 0, cseq_buf_len = 0;
+
+	for (int i = 0; i < num_headers; i++) {
+		if (HDRCMP(headers[i].name, "via")) {
+			via_buf = headers[i].value;
+			via_buf_len = headers[i].value_len;
+		} else if (HDRCMP(headers[i].name, "from")) {
+			from_buf = headers[i].value;
+			from_buf_len = headers[i].value_len;
+		} else if (HDRCMP(headers[i].name, "to")) {
+			to_buf = headers[i].value;
+			to_buf_len = headers[i].value_len;
+		} else if (HDRCMP(headers[i].name, "call-id")) {
+			call_id_buf = headers[i].value;
+			call_id_buf_len = headers[i].value_len;
+		} else if (HDRCMP(headers[i].name, "cseq")) {
+			cseq_buf = headers[i].value;
+			cseq_buf_len = headers[i].value_len;
+			sscanf(headers[i].value, "%u", &cseq_id);
+		}
+	}
+
+	size_t len = snprintf(s_rx_tmp_buf, BUF_SIZE,
+			      "SIP/2.0 200 Ok\r\n"
+			      "Via: %.*s\r\n"
+			      "From: %.*s\r\n"
+			      "To: %.*s;tag=" RNG_FORMAT "\r\n"
+			      "Call-ID: %.*s\r\n"
+			      "CSeq: %.*s\r\n"
+			      "User-Agent: LEB\r\n",
+			      via_buf_len, via_buf, /* Via */
+			      from_buf_len, from_buf, /* From */
+			      to_buf_len, to_buf, RNG_BUF(tag), /* To */
+			      call_id_buf_len, call_id_buf, /* Call-ID */
+			      cseq_buf_len, cseq_buf // Cseq
+	);
+
+	udp_send(source, s_rx_tmp_buf, len, false, cseq_id, 500, 4000);
+}
+
 static void handle_invite(struct phr_header *headers, size_t num_headers,
 			  struct sockaddr_in *source, const char *call_id,
 			  size_t call_id_len)
@@ -657,8 +716,15 @@ static void handle_invite(struct phr_header *headers, size_t num_headers,
 	}
 
 	ESP_LOGW(TAG, "Receiving call from %d", caller);
-	session->status = DECLINING;
-	decline_call(headers, num_headers, source);
+
+	if (caller != ADMIN_EXTENSION) {
+		session->status = DECLINING;
+		decline_call(headers, num_headers, source);
+		return;
+	}
+
+	session->status = ANSWERING;
+	answer_call(headers, num_headers, source);
 }
 
 static void handle_ack(struct phr_header *headers, size_t num_headers,
@@ -667,7 +733,13 @@ static void handle_ack(struct phr_header *headers, size_t num_headers,
 {
 	sip_session_list_t *session = find_sip_session(call_id, call_id_len);
 	if (session) {
-		remove_sip_session(session);
+		if (session->status == DECLINING) {
+			remove_sip_session(session);
+		} else if (session->status == ANSWERING) {
+			session->status = IN_CALL;
+		} else {
+			ESP_LOGE(TAG, "Acking a call in an undefined state");
+		}
 	}
 
 	uint cseq_id = 0;
@@ -864,6 +936,7 @@ void sip_client(char client_ip[16])
 
 		udp_send(&dest, msg, msg_len, true, cseq_id, 500, 4000);
 
-		vTaskDelay(pdMS_TO_TICKS(55000));
+		vTaskDelay(
+			pdMS_TO_TICKS(REGISTRATION_EXPIRATION / 5 * 4 * 1000));
 	}
 }
