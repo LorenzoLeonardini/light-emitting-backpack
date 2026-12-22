@@ -1,7 +1,7 @@
 #include "sip.h"
 
 // TODO: handle cancel
-// TODO: rate limit
+// TODO: cleanup stale sessions to prevent memory leaks
 
 #include "FreeRTOSConfig.h"
 #include "debug_led.h"
@@ -35,6 +35,7 @@
 
 #define ADMIN_EXTENSION CONFIG_ESP_SIP_ADMIN_EXTENSION
 #define REGISTRATION_EXPIRATION CONFIG_ESP_SIP_REGISTRATION_EXPIRATION
+#define RATE_LIMIT CONFIG_ESP_SIP_RATE_LIMIT
 
 #define RNG_FORMAT "%02x%02x%02x%02x%02x%02x"
 #define RNG_BUF(x) x[0], x[1], x[2], x[3], x[4], x[5]
@@ -683,6 +684,8 @@ static void send_ok_response(struct phr_header *headers, size_t num_headers,
 		 4000);
 }
 
+static uint64_t s_rate_limit[10000];
+
 static void handle_invite(struct phr_header *headers, size_t num_headers,
 			  struct sockaddr_in *source, const char *call_id,
 			  size_t call_id_len)
@@ -729,12 +732,16 @@ static void handle_invite(struct phr_header *headers, size_t num_headers,
 
 	ESP_LOGW(TAG, "Receiving call from %d", caller);
 
-	if (caller != ADMIN_EXTENSION) {
+	uint64_t current_time = (uint64_t)(esp_timer_get_time() / 1000000ULL);
+	if (caller != ADMIN_EXTENSION && s_rate_limit[caller % 10000] != 0 &&
+	    current_time < s_rate_limit[caller % 10000] + RATE_LIMIT) {
+		ESP_LOGW(TAG, "%d is being rate limited", caller);
 		session->status = DECLINING;
 		decline_call(headers, num_headers, source);
 		return;
 	}
 
+	s_rate_limit[caller % 10000] = current_time;
 	session->status = ANSWERING;
 	session->session_data = calloc(1, 256);
 	session->session_data[0] = snprintf((char *)(session->session_data + 1),

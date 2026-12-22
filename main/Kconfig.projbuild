@@ -54,13 +54,19 @@ menu "SIP Configuration"
         int "Extension number of the admin"
         default 1000
         help
-            Extension number of the admin - bypassing all locks
+            Extension number of the admin - bypassing all rate limits
 
     config ESP_SIP_REGISTRATION_EXPIRATION
         int "Number of seconds before the client registration expires"
         default 60
         help
             Number of seconds before the client registration expires
+
+    config ESP_SIP_RATE_LIMIT
+        int "Number of seconds before an extension can call again"
+        default 600
+        help
+            Number of seconds before an extension can call again
 
 endmenu
 
