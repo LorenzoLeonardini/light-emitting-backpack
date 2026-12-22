@@ -1,7 +1,6 @@
 #include "sip.h"
 
 // TODO: handle cancel
-// TODO: handle bye (both ways i guess?)
 // TODO: rate limit
 // TODO: handle INFO (oob dtmf)
 
@@ -453,17 +452,19 @@ static bool udp_send(const struct sockaddr_in *dest, const void *data,
 		.name = "once",
 	};
 
-	if (esp_timer_create(&args, &ctx->timer) != ESP_OK) {
-		ESP_LOGE(TAG, "Cannot create retransmission timer");
-		free(ctx);
-	} else if (esp_timer_start_once(ctx->timer, (uint64_t)t1 * 1000) !=
-		   ESP_OK) {
-		ESP_LOGE(TAG, "Cannot start retransmission timer");
-		esp_timer_delete(ctx->timer);
-		free(ctx);
-	} else {
-		// Let's create the retx stuff
-		msg.retx_timer = ctx->timer;
+	if (t1) {
+		if (esp_timer_create(&args, &ctx->timer) != ESP_OK) {
+			ESP_LOGE(TAG, "Cannot create retransmission timer");
+			free(ctx);
+		} else if (esp_timer_start_once(
+				   ctx->timer, (uint64_t)t1 * 1000) != ESP_OK) {
+			ESP_LOGE(TAG, "Cannot start retransmission timer");
+			esp_timer_delete(ctx->timer);
+			free(ctx);
+		} else {
+			// Let's create the retx stuff
+			msg.retx_timer = ctx->timer;
+		}
 	}
 
 	return xQueueSend(s_tx_queue, &msg, 0) == pdTRUE;
@@ -621,8 +622,8 @@ static void decline_call(struct phr_header *headers, size_t num_headers,
 	udp_send(source, s_rx_tmp_buf, len, false, cseq_id, 500, 4000);
 }
 
-static void answer_call(struct phr_header *headers, size_t num_headers,
-			struct sockaddr_in *source)
+static void send_ok_response(struct phr_header *headers, size_t num_headers,
+			     struct sockaddr_in *source, bool retx)
 {
 	char tag[6];
 	esp_fill_random(tag, sizeof(tag));
@@ -668,7 +669,8 @@ static void answer_call(struct phr_header *headers, size_t num_headers,
 			      cseq_buf_len, cseq_buf // Cseq
 	);
 
-	udp_send(source, s_rx_tmp_buf, len, false, cseq_id, 500, 4000);
+	udp_send(source, s_rx_tmp_buf, len, false, cseq_id, retx ? 500 : 0,
+		 4000);
 }
 
 static void handle_invite(struct phr_header *headers, size_t num_headers,
@@ -724,7 +726,18 @@ static void handle_invite(struct phr_header *headers, size_t num_headers,
 	}
 
 	session->status = ANSWERING;
-	answer_call(headers, num_headers, source);
+	send_ok_response(headers, num_headers, source, true);
+}
+
+static void handle_bye(struct phr_header *headers, size_t num_headers,
+		       struct sockaddr_in *source, const char *call_id,
+		       size_t call_id_len)
+{
+	sip_session_list_t *session = find_sip_session(call_id, call_id_len);
+	if (session) {
+		remove_sip_session(session);
+	}
+	send_ok_response(headers, num_headers, source, false);
 }
 
 static void handle_ack(struct phr_header *headers, size_t num_headers,
@@ -789,6 +802,10 @@ static void handle_request(const char *method, size_t method_len,
 	if (HDRCMP(method, "INVITE")) {
 		handle_invite(headers, num_headers, source, call_id_buf,
 			      call_id_buf_len);
+		return;
+	} else if (HDRCMP(method, "BYE")) {
+		handle_bye(headers, num_headers, source, call_id_buf,
+			   call_id_buf_len);
 		return;
 	}
 
