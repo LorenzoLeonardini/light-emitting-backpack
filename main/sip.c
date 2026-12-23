@@ -202,11 +202,19 @@ typedef enum {
 	IN_CALL,
 } sip_session_status_t;
 
+static int s_led_session_offset = 0;
+
+typedef struct {
+	uint8_t len;
+	uint8_t led_offset;
+	char data[255];
+} sip_session_data_t;
+
 typedef struct sip_session_list_t {
 	char call_id[256];
 	// TODO tags & co, don't remember what i need
 	sip_session_status_t status;
-	uint8_t *session_data;
+	sip_session_data_t *session_data;
 
 	struct sip_session_list_t *next;
 } sip_session_list_t;
@@ -743,10 +751,18 @@ static void handle_invite(struct phr_header *headers, size_t num_headers,
 
 	s_rate_limit[caller % 10000] = current_time;
 	session->status = ANSWERING;
-	session->session_data = calloc(1, 256);
-	session->session_data[0] = snprintf((char *)(session->session_data + 1),
-					    255, "%d", caller);
-	set_leds((void *)session->session_data + 1, session->session_data[0]);
+	session->session_data = calloc(1, sizeof(sip_session_data_t));
+
+	session->session_data->led_offset = s_led_session_offset++;
+	s_led_session_offset %= 5;
+
+	session->session_data->len =
+		snprintf(session->session_data->data,
+			 sizeof(session->session_data->data), "%d", caller);
+
+	set_leds(session->session_data->data, session->session_data->len,
+		 session->session_data->led_offset);
+
 	send_ok_response(headers, num_headers, source, true);
 }
 
@@ -828,13 +844,13 @@ static void handle_info(struct phr_header *headers, size_t num_headers,
 
 	int signal = -1;
 	sscanf(body, "Signal=%d", &signal);
-	if (session->session_data[0] < 255) {
-		session->session_data[0] +=
-			snprintf((char *)session->session_data +
-					 session->session_data[0] + 1,
-				 255 - session->session_data[0], "%d", signal);
+	if (session->session_data->len < 255) {
+		session->session_data->len += snprintf(
+			session->session_data->data,
+			sizeof(session->session_data->data), "%d", signal);
 	}
-	set_leds(session->session_data + 1, session->session_data[0]);
+	set_leds(session->session_data->data, session->session_data->len,
+		 session->session_data->led_offset);
 
 	send_ok_response(headers, num_headers, source, false);
 }

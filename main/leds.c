@@ -110,13 +110,13 @@ void led_hash_generator_init(led_hash_generator_t *generator, const void *data,
 	generator->pointer = 0;
 }
 
-void set_leds(const void *data, size_t len)
+void set_leds(const void *data, size_t len, int offset)
 {
 	led_hash_generator_t generator = { 0 };
 
 	led_hash_generator_init(&generator, data, len);
 
-	for (int i = 0; i < LED_N; i++) {
+	for (int i = offset; i < LED_N; i += 5) {
 		led_strip_set_pixel(led_strip, i, led_hash_next(&generator),
 				    led_hash_next(&generator),
 				    led_hash_next(&generator));
