@@ -23,6 +23,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/errno.h>
 #include <sys/types.h>
@@ -208,6 +209,8 @@ typedef struct {
 	uint8_t len;
 	uint8_t led_offset;
 	char data[255];
+	uint32_t remote_ip;
+	uint16_t remote_port;
 } sip_session_data_t;
 
 typedef struct sip_session_list_t {
@@ -630,7 +633,7 @@ static void decline_call(struct phr_header *headers, size_t num_headers,
 			      "To: %.*s;tag=" RNG_FORMAT "\r\n"
 			      "Call-ID: %.*s\r\n"
 			      "CSeq: %.*s\r\n"
-			      "User-Agent: LEB\r\n",
+			      "User-Agent: LEB\r\n\r\n",
 			      via_buf_len, via_buf, /* Via */
 			      from_buf_len, from_buf, /* From */
 			      to_buf_len, to_buf, RNG_BUF(tag), /* To */
@@ -680,7 +683,7 @@ static void send_ok_response(struct phr_header *headers, size_t num_headers,
 			      "To: %.*s;tag=" RNG_FORMAT "\r\n"
 			      "Call-ID: %.*s\r\n"
 			      "CSeq: %.*s\r\n"
-			      "User-Agent: LEB\r\n",
+			      "User-Agent: LEB\r\n\r\n",
 			      via_buf_len, via_buf, /* Via */
 			      from_buf_len, from_buf, /* From */
 			      to_buf_len, to_buf, RNG_BUF(tag), /* To */
@@ -694,7 +697,35 @@ static void send_ok_response(struct phr_header *headers, size_t num_headers,
 
 static uint64_t s_rate_limit[10000];
 
+static size_t next_line(const char *buf, int buflen, size_t *nextline)
+{
+	if (buflen <= 0) {
+		return -1;
+	}
+	for (const char *c = buf; c - buf < buflen; c++) {
+		if (*c == '\n') {
+			size_t len = c - buf;
+			if (c[-1] == '\r') {
+				len -= 1;
+			}
+			*nextline = c - buf + 1;
+			return len;
+		}
+	}
+	return buflen;
+}
+
+#define SDPTOK(name, buf, buflen)                         \
+	do {                                              \
+		name = buf;                               \
+		name##_len = 0;                           \
+		while (buflen-- > 0 && *(buf++) != ' ') { \
+			name##_len++;                     \
+		}                                         \
+	} while (0)
+
 static void handle_invite(struct phr_header *headers, size_t num_headers,
+			  const char *body, int bodylen,
 			  struct sockaddr_in *source, const char *call_id,
 			  size_t call_id_len)
 {
@@ -749,6 +780,90 @@ static void handle_invite(struct phr_header *headers, size_t num_headers,
 		return;
 	}
 
+	// time to parse sdp
+	char session_id[6];
+	esp_fill_random(session_id, sizeof(session_id));
+	size_t res_body_len = snprintf(s_rx_tmp_buf, BUF_SIZE,
+				       "v=0\r\n"
+				       "o=" USERNAME " " RNG_FORMAT
+				       " 1 IN IP4 %s\r\n"
+				       "s=SIP Call\r\n"
+				       "c=IN IP4 %s\r\n",
+				       RNG_BUF(session_id), s_client_ip, // o
+				       s_client_ip // c
+	);
+
+	uint16_t remote_port = -1;
+	uint32_t remote_ip = -1;
+	// interesting_c marks if we are inside the media description we are
+	// interested in and so we want to parse its connection address
+	bool interesting_c = false;
+
+	size_t nextline, linelen;
+	while ((linelen = next_line(body, bodylen, &nextline)) != -1) {
+		ESP_LOGE(TAG, "%.*s", linelen, body);
+
+		if (body[0] == 'm') {
+			interesting_c = false;
+			// skip m=
+			const char *buf = body + 2;
+			linelen -= 2;
+			const char *media, *port, *transport;
+			int media_len, port_len, transport_len;
+
+			SDPTOK(media, buf, linelen);
+			SDPTOK(port, buf, linelen);
+			SDPTOK(transport, buf, linelen);
+
+			if (!(HDRCMP(media, "audio")) ||
+			    !(HDRCMP(transport, "RTP/AVP"))) {
+				res_body_len += snprintf(
+					s_rx_tmp_buf + res_body_len,
+					BUF_SIZE - res_body_len,
+					"m=%.*s 0 %.*s\r\n", media_len, media,
+					transport_len, transport);
+				goto next;
+			}
+
+			interesting_c = true;
+			remote_port = atoi(port);
+
+			res_body_len += snprintf(s_rx_tmp_buf + res_body_len,
+						 BUF_SIZE - res_body_len,
+						 "m=audio 1337 RTP/AVP 0\r\n"
+						 "a=rtpmap:0 PCMU/8000\r\n"
+						 "a=ptime:20"
+						 "a=sendonly");
+		} else if (body[0] == 'c') {
+			if (remote_ip != -1 && !interesting_c) {
+				goto next;
+			}
+			// skip c=
+			const char *buf = body + 2;
+			linelen -= 2;
+			const char *nettype, *addrtype, *addr;
+			int nettype_len, addrtype_len, addr_len;
+
+			SDPTOK(nettype, buf, linelen);
+			SDPTOK(addrtype, buf, linelen);
+			SDPTOK(addr, buf, linelen);
+
+			if (!(HDRCMP(nettype, "IN")) ||
+			    !(HDRCMP(addrtype, "IP4"))) {
+				goto next;
+			}
+
+			if (inet_pton(AF_INET, addr, &remote_ip) <= 0) {
+				ESP_LOGE(TAG, "Invalid address");
+				remote_ip = -1;
+			}
+		}
+
+next:
+		body += nextline;
+		bodylen -= nextline;
+	}
+
 	s_rate_limit[caller % 10000] = current_time;
 	session->status = ANSWERING;
 	session->session_data = calloc(1, sizeof(sip_session_data_t));
@@ -763,7 +878,67 @@ static void handle_invite(struct phr_header *headers, size_t num_headers,
 	set_leds(session->session_data->data, session->session_data->len,
 		 session->session_data->led_offset);
 
-	send_ok_response(headers, num_headers, source, true);
+	// rtp
+
+	session->session_data->remote_ip = remote_ip;
+	session->session_data->remote_port = remote_port;
+
+	// answer the call
+
+	char tag[6];
+	esp_fill_random(tag, sizeof(tag));
+	uint cseq_id;
+
+	const char *via_buf = NULL, *from_buf = NULL, *to_buf = NULL,
+		   *call_id_buf = NULL, *cseq_buf = NULL;
+	size_t via_buf_len = 0, from_buf_len = 0, to_buf_len = 0,
+	       call_id_buf_len = 0, cseq_buf_len = 0;
+
+	for (int i = 0; i < num_headers; i++) {
+		if (HDRCMP(headers[i].name, "via")) {
+			via_buf = headers[i].value;
+			via_buf_len = headers[i].value_len;
+		} else if (HDRCMP(headers[i].name, "from")) {
+			from_buf = headers[i].value;
+			from_buf_len = headers[i].value_len;
+		} else if (HDRCMP(headers[i].name, "to")) {
+			to_buf = headers[i].value;
+			to_buf_len = headers[i].value_len;
+		} else if (HDRCMP(headers[i].name, "call-id")) {
+			call_id_buf = headers[i].value;
+			call_id_buf_len = headers[i].value_len;
+		} else if (HDRCMP(headers[i].name, "cseq")) {
+			cseq_buf = headers[i].value;
+			cseq_buf_len = headers[i].value_len;
+			sscanf(headers[i].value, "%u", &cseq_id);
+		}
+	}
+
+	char *body_buf = s_rx_tmp_buf + BUF_SIZE - res_body_len;
+	memcpy(body_buf, s_rx_tmp_buf, res_body_len);
+
+	size_t len = snprintf(s_rx_tmp_buf, BUF_SIZE - res_body_len,
+			      "SIP/2.0 200 Ok\r\n"
+			      "Via: %.*s\r\n"
+			      "From: %.*s\r\n"
+			      "To: %.*s;tag=" RNG_FORMAT "\r\n"
+			      "Call-ID: %.*s\r\n"
+			      "CSeq: %.*s\r\n"
+			      "User-Agent: LEB\r\n"
+			      "Content-Type: application/sdp\r\n"
+			      "Content-Length: %d\r\n\r\n",
+			      via_buf_len, via_buf, /* Via */
+			      from_buf_len, from_buf, /* From */
+			      to_buf_len, to_buf, RNG_BUF(tag), /* To */
+			      call_id_buf_len, call_id_buf, /* Call-ID */
+			      cseq_buf_len, cseq_buf, // Cseq
+			      res_body_len // Content-Length
+	);
+	memmove(s_rx_tmp_buf + len, body_buf,
+		MIN(res_body_len, BUF_SIZE - len));
+
+	udp_send(source, s_rx_tmp_buf, len + res_body_len, false, cseq_id, 500,
+		 4000);
 }
 
 static void handle_bye(struct phr_header *headers, size_t num_headers,
@@ -787,6 +962,8 @@ static void handle_ack(struct phr_header *headers, size_t num_headers,
 			remove_sip_session(session);
 		} else if (session->status == ANSWERING) {
 			session->status = IN_CALL;
+
+			// start rtp stream
 		} else {
 			ESP_LOGE(TAG, "Acking a call in an undefined state");
 		}
@@ -857,7 +1034,8 @@ static void handle_info(struct phr_header *headers, size_t num_headers,
 
 static void handle_request(const char *method, size_t method_len,
 			   struct phr_header *headers, size_t num_headers,
-			   const char *body, struct sockaddr_in *source)
+			   const char *body, int bodylen,
+			   struct sockaddr_in *source)
 {
 	const char *call_id_buf = NULL;
 	size_t call_id_buf_len = 0;
@@ -888,8 +1066,8 @@ static void handle_request(const char *method, size_t method_len,
 	}
 
 	if (HDRCMP(method, "INVITE")) {
-		handle_invite(headers, num_headers, source, call_id_buf,
-			      call_id_buf_len);
+		handle_invite(headers, num_headers, body, bodylen, source,
+			      call_id_buf, call_id_buf_len);
 		return;
 	} else if (HDRCMP(method, "BYE")) {
 		handle_bye(headers, num_headers, source, call_id_buf,
@@ -986,7 +1164,7 @@ static void udp_rx_task(void *arg)
 			}
 
 			handle_request(method, method_len, headers, num_headers,
-				       buf + ret, &source);
+				       buf + ret, buflen - ret, &source);
 		}
 	}
 
