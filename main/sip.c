@@ -834,8 +834,9 @@ static void handle_invite(struct phr_header *headers, size_t num_headers,
 						 BUF_SIZE - res_body_len,
 						 "m=audio 1337 RTP/AVP 0\r\n"
 						 "a=rtpmap:0 PCMU/8000\r\n"
-						 "a=ptime:20"
-						 "a=sendonly");
+						 "t=0 0\r\n"
+						 "a=ptime:20\r\n"
+						 "a=sendonly\r\n");
 		} else if (body[0] == 'c') {
 			if (remote_ip != -1 && !interesting_c) {
 				goto next;
