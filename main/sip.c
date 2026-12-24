@@ -294,7 +294,7 @@ static void remove_sip_session(sip_session_list_t *session)
 {
 	xSemaphoreTake(s_lock, portMAX_DELAY);
 	if (session == s_sip_session_list) {
-		s_sip_session_list = NULL;
+		s_sip_session_list = session->next;
 		if (session->session_data != NULL) {
 			free(session->session_data);
 		}
