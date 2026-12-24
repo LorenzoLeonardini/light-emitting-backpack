@@ -454,26 +454,28 @@ static bool udp_send(const struct sockaddr_in *dest, const void *data,
 		.retx_timer = NULL,
 	};
 
-	retx_ctx_t *ctx = calloc(1, sizeof(retx_ctx_t));
-	ctx->retx_id = retx_id;
-	ctx->is_req = is_req;
-	ctx->dest = *dest;
-	ctx->data = buffer;
-	ctx->len = len;
-	ctx->t1 = t1;
-	ctx->t2 = t2;
-	if (is_req) {
-		atomic_store(&retx_req_ignore[retx_id % RETX_IGNORE_LEN], 0);
-	} else {
-		atomic_store(&retx_res_ignore[retx_id % RETX_IGNORE_LEN], 0);
-	}
-	const esp_timer_create_args_t args = {
-		.callback = &sip_retx_callback,
-		.arg = ctx,
-		.name = "once",
-	};
-
 	if (t1) {
+		retx_ctx_t *ctx = calloc(1, sizeof(retx_ctx_t));
+		ctx->retx_id = retx_id;
+		ctx->is_req = is_req;
+		ctx->dest = *dest;
+		ctx->data = buffer;
+		ctx->len = len;
+		ctx->t1 = t1;
+		ctx->t2 = t2;
+		if (is_req) {
+			atomic_store(
+				&retx_req_ignore[retx_id % RETX_IGNORE_LEN], 0);
+		} else {
+			atomic_store(
+				&retx_res_ignore[retx_id % RETX_IGNORE_LEN], 0);
+		}
+		const esp_timer_create_args_t args = {
+			.callback = &sip_retx_callback,
+			.arg = ctx,
+			.name = "once",
+		};
+
 		if (esp_timer_create(&args, &ctx->timer) != ESP_OK) {
 			ESP_LOGE(TAG, "Cannot create retransmission timer");
 			free(ctx);
