@@ -4,6 +4,7 @@ idf_component_register(SRCS
                           "leds.c"
                           "picohttpparser.c"
                           "rtp.c"
+                          "sdp.c"
                           "sip.c"
                           "utils.c"
                           "wifi.c"
