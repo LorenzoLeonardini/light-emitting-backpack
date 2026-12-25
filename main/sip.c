@@ -10,6 +10,7 @@
 #include "freertos/projdefs.h"
 #include "leds.h"
 #include "portmacro.h"
+#include "rtp.h"
 #include "utils.h"
 #include "esp_log.h"
 #include "esp_random.h"
@@ -832,7 +833,7 @@ static void handle_invite(struct phr_header *headers, size_t num_headers,
 
 			res_body_len += snprintf(s_rx_tmp_buf + res_body_len,
 						 BUF_SIZE - res_body_len,
-						 "m=audio 1337 RTP/AVP 0\r\n"
+						 "m=audio 31338 RTP/AVP 0\r\n"
 						 "a=rtpmap:0 PCMU/8000\r\n"
 						 "t=0 0\r\n"
 						 "a=ptime:20\r\n"
@@ -967,6 +968,13 @@ static void handle_ack(struct phr_header *headers, size_t num_headers,
 			session->status = IN_CALL;
 
 			// start rtp stream
+			if (session->session_data->remote_ip != -1 &&
+			    session->session_data->remote_port !=
+				    (uint16_t)-1) {
+				start_rtp_session(
+					session->session_data->remote_ip,
+					session->session_data->remote_port);
+			}
 		} else {
 			ESP_LOGE(TAG, "Acking a call in an undefined state");
 		}

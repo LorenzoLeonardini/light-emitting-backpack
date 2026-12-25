@@ -1,6 +1,7 @@
 #include "debug_led.h"
 #include "esp_err.h"
 #include "leds.h"
+#include "rtp.h"
 #include "wifi.h"
 #include "nvs_flash.h"
 #include "sip.h"
@@ -42,6 +43,9 @@ void app_main(void)
 	ESP_ERROR_CHECK(init_wifi());
 	ESP_ERROR_CHECK(wifi_connect(ip_address));
 	ESP_LOGI(TAG, "Got IP: %s", ip_address);
+
+	ESP_LOGI(TAG, "[ 5 ] Initialize RTP socket");
+	init_rtp(ip_address);
 
 	sip_client(ip_address);
 
