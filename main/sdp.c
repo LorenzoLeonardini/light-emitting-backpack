@@ -73,8 +73,6 @@ size_t sdp_negotiation(const char *body, int bodylen, const char *client_ip,
 
 	size_t nextline, linelen;
 	while ((linelen = next_line(body, bodylen, &nextline)) != -1) {
-		ESP_LOGE(TAG, "%.*s", linelen, body);
-
 		if (body[0] == 'm') {
 			interesting_c = false;
 			// skip m=

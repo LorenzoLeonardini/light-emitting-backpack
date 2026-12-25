@@ -45,7 +45,6 @@ typedef struct {
 
 static void rtp_callback(void *arg)
 {
-	int64_t start_time = esp_timer_get_time();
 	rtp_ctx_t *ctx = (rtp_ctx_t *)arg;
 
 	char data[172];
@@ -77,15 +76,11 @@ static void rtp_callback(void *arg)
 	ctx->seq += 1;
 	ctx->ts += 160;
 	ctx->offset += 160;
-	if (ctx->offset < press_a_number_end) {
-		if (esp_timer_start_once(ctx->timer, (uint64_t)20000) ==
-		    ESP_OK) {
-			return;
-		}
+	if (ctx->offset >= press_a_number_end) {
+		esp_timer_stop(ctx->timer);
+		esp_timer_delete(ctx->timer);
+		free(ctx);
 	}
-
-	esp_timer_delete(ctx->timer);
-	free(ctx);
 }
 
 void start_rtp_session(uint32_t remote_ip, uint16_t remote_port)
@@ -101,13 +96,13 @@ void start_rtp_session(uint32_t remote_ip, uint16_t remote_port)
 	const esp_timer_create_args_t args = {
 		.callback = &rtp_callback,
 		.arg = ctx,
-		.name = "once",
+		.name = "rtp",
 	};
 
 	if (esp_timer_create(&args, &ctx->timer) != ESP_OK) {
 		ESP_LOGE(TAG, "Cannot create retransmission timer");
 		free(ctx);
-	} else if (esp_timer_start_once(ctx->timer, (uint64_t)20000) !=
+	} else if (esp_timer_start_periodic(ctx->timer, (uint64_t)20000) !=
 		   ESP_OK) {
 		ESP_LOGE(TAG, "Cannot start retransmission timer");
 		esp_timer_delete(ctx->timer);
