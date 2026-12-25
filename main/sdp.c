@@ -57,7 +57,10 @@ size_t sdp_negotiation(const char *body, int bodylen, const char *client_ip,
 				       "o=" USERNAME " " RNG_FORMAT
 				       " 1 IN IP4 %s\r\n"
 				       "s=SIP Call\r\n"
-				       "c=IN IP4 %s\r\n",
+				       "c=IN IP4 %s\r\n"
+				       "b=RS:0\r\n"
+				       "b=RR:0\r\n"
+				       "t=0 0\r\n",
 				       RNG_BUF(session_id), client_ip, // o
 				       client_ip // c
 	);
@@ -101,7 +104,6 @@ size_t sdp_negotiation(const char *body, int bodylen, const char *client_ip,
 						 outbuf_len - res_body_len,
 						 "m=audio 31338 RTP/AVP 0\r\n"
 						 "a=rtpmap:0 PCMU/8000\r\n"
-						 "t=0 0\r\n"
 						 "a=ptime:20\r\n"
 						 "a=sendonly\r\n");
 		} else if (body[0] == 'c') {
