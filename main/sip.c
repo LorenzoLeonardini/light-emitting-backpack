@@ -695,7 +695,48 @@ static void send_ok_response(struct phr_header *headers, size_t num_headers,
 		 4000);
 }
 
-static uint64_t s_rate_limit[10000];
+typedef struct {
+	uint16_t number;
+	uint64_t ts;
+} rate_limit_elem_t;
+
+#define RATE_LIMIT_SZ 512
+static rate_limit_elem_t s_rate_limit[RATE_LIMIT_SZ];
+static uint16_t s_rate_limit_size = 0;
+
+static bool check_rate_limit(uint16_t number)
+{
+	if (number == ADMIN_EXTENSION) {
+		return true;
+	}
+
+	uint64_t current_time = (uint64_t)(esp_timer_get_time() / 1000000ULL);
+	for (int i = 0; i < s_rate_limit_size; i++) {
+		if (s_rate_limit[i].number == number) {
+			if (current_time < s_rate_limit[i].ts + RATE_LIMIT) {
+				return false;
+			}
+			s_rate_limit[i].ts = current_time;
+			return true;
+		}
+
+		if (current_time >= s_rate_limit[i].ts + RATE_LIMIT) {
+			// delete this element
+			s_rate_limit[i] = s_rate_limit[--s_rate_limit_size];
+			// re-check at next iteration
+			i--;
+		}
+	}
+
+	if (s_rate_limit_size >= RATE_LIMIT_SZ) {
+		return true;
+	}
+
+	s_rate_limit[s_rate_limit_size].number = number;
+	s_rate_limit[s_rate_limit_size].ts = current_time;
+	s_rate_limit_size++;
+	return true;
+}
 
 static void handle_invite(struct phr_header *headers, size_t num_headers,
 			  const char *body, int bodylen,
@@ -735,7 +776,7 @@ static void handle_invite(struct phr_header *headers, size_t num_headers,
 		}
 	}
 
-	if (caller == -1) {
+	if (caller < 0) {
 		ESP_LOGE(TAG, "Cannot parse caller number");
 		session->status = DECLINING;
 		decline_call(headers, num_headers, source);
@@ -744,16 +785,13 @@ static void handle_invite(struct phr_header *headers, size_t num_headers,
 
 	ESP_LOGW(TAG, "Receiving call from %d", caller);
 
-	uint64_t current_time = (uint64_t)(esp_timer_get_time() / 1000000ULL);
-	if (caller != ADMIN_EXTENSION && s_rate_limit[caller % 10000] != 0 &&
-	    current_time < s_rate_limit[caller % 10000] + RATE_LIMIT) {
+	if (!check_rate_limit(caller)) {
 		ESP_LOGW(TAG, "%d is being rate limited", caller);
 		session->status = DECLINING;
 		decline_call(headers, num_headers, source);
 		return;
 	}
 
-	s_rate_limit[caller % 10000] = current_time;
 	session->status = ANSWERING;
 	session->session_data = calloc(1, sizeof(sip_session_data_t));
 
