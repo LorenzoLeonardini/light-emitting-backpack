@@ -432,7 +432,11 @@ cleanup_timer:
 
 		ESP_LOGW(TAG, "UDP datagram retransmission (id %d)",
 			 ctx->retx_id);
-		xQueueSend(s_tx_queue, &msg, 0);
+
+		if (xQueueSend(s_tx_queue, &msg, 0) == errQUEUE_FULL) {
+			esp_timer_stop(ctx->timer);
+			goto cleanup_timer;
+		}
 	}
 }
 
@@ -448,8 +452,9 @@ static bool udp_send(const struct sockaddr_in *dest, const void *data,
 		.retx_timer = NULL,
 	};
 
+	retx_ctx_t *ctx = NULL;
 	if (t1) {
-		retx_ctx_t *ctx = calloc(1, sizeof(retx_ctx_t));
+		ctx = calloc(1, sizeof(retx_ctx_t));
 		ctx->retx_id = retx_id;
 		ctx->is_req = is_req;
 		ctx->dest = *dest;
@@ -484,7 +489,19 @@ static bool udp_send(const struct sockaddr_in *dest, const void *data,
 		}
 	}
 
-	return xQueueSend(s_tx_queue, &msg, 0) == pdTRUE;
+	if (xQueueSend(s_tx_queue, &msg, 0) == errQUEUE_FULL) {
+		if (msg.retx_timer) {
+			esp_timer_stop(msg.retx_timer);
+			esp_timer_delete(msg.retx_timer);
+		}
+		if (ctx != NULL) {
+			free(ctx);
+		}
+		free(msg.data);
+		return false;
+	}
+
+	return true;
 }
 
 static void udp_tx_task(void *arg)
@@ -1134,7 +1151,7 @@ void sip_client(char client_ip[16])
 	}
 
 	s_lock = xSemaphoreCreateMutex();
-	s_tx_queue = xQueueCreate(8, sizeof(udp_msg_t));
+	s_tx_queue = xQueueCreate(32, sizeof(udp_msg_t));
 	configASSERT(s_tx_queue);
 	configASSERT(xTaskCreate(udp_rx_task, "udp_rx", 4096, NULL, 5, NULL));
 	configASSERT(xTaskCreate(udp_tx_task, "udp_tx", 4096, NULL, 5, NULL));
