@@ -31,12 +31,11 @@ void app_main(void)
 	init_debug_leds();
 	debug_magenta();
 
-	ESP_LOGI(TAG, "[ 2 ] Initialize LED strip");
-	ESP_ERROR_CHECK(init_led_strip());
-	random_led_strip();
-
-	ESP_LOGI(TAG, "[ 3 ] Initialize NVS and the media adapter");
+	ESP_LOGI(TAG, "[ 2 ] Initialize NVS");
 	ESP_ERROR_CHECK(init_nvs());
+
+	ESP_LOGI(TAG, "[ 3 ] Initialize LED strip");
+	ESP_ERROR_CHECK(init_led_strip());
 
 	ESP_LOGI(TAG, "[ 4 ] Connect to WiFi");
 	char ip_address[16] = { 0 };
@@ -48,7 +47,4 @@ void app_main(void)
 	init_rtp(ip_address);
 
 	sip_client(ip_address);
-
-	// ESP_ERROR_CHECK(init_sip(&s_sip_service));
-	// sip_init();
 }
