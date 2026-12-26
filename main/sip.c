@@ -1147,7 +1147,7 @@ void sip_client(char client_ip[16])
 		.sin_addr.s_addr = inet_addr(CONFIG_ESP_SIP_SERVER)
 	};
 
-	char msg[2048];
+	static char msg[2048];
 	while (1) {
 		sip_session_list_t *session =
 			add_sip_session(UUIDSTR "@%s:%s:%d", UUID2STR(call_id),
