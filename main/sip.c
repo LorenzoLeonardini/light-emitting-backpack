@@ -226,14 +226,11 @@ typedef struct sip_session_list_t {
 // no guarantee of the validity of saved session pointers
 static SemaphoreHandle_t s_lock;
 static sip_session_list_t *s_sip_session_list = NULL;
-static uint s_cseq = 1;
+static _Atomic uint s_cseq = 1;
 
 static uint cseq()
 {
-	xSemaphoreTake(s_lock, portMAX_DELAY);
-	uint ret = s_cseq++;
-	xSemaphoreGive(s_lock);
-	return ret;
+	return atomic_fetch_add(&s_cseq, 1);
 }
 
 static size_t gen_register_request(char *client_ip, char *call_id, uint cseq_id,
