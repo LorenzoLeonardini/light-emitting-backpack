@@ -291,23 +291,21 @@ static void remove_sip_session(sip_session_list_t *session)
 	xSemaphoreTake(s_lock, portMAX_DELAY);
 	if (session == s_sip_session_list) {
 		s_sip_session_list = session->next;
-		if (session->session_data != NULL) {
-			free(session->session_data);
-		}
-		free(session);
-		xSemaphoreGive(s_lock);
-		return;
+		goto cleanup;
 	}
 
 	sip_session_list_t *cur = s_sip_session_list;
-	while (cur->next != session) {
+	while (cur && cur->next != session) {
 		cur = cur->next;
 	}
 	// session doesn't seem to be inside the list
 	if (cur == NULL) {
+		xSemaphoreGive(s_lock);
 		return;
 	}
 	cur->next = session->next;
+
+cleanup:
 	if (session->session_data != NULL) {
 		free(session->session_data);
 	}
