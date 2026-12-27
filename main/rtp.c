@@ -1,10 +1,8 @@
 #include "rtp.h"
 
-#include "esp_timer.h"
 #include "esp_log.h"
-#include "esp_random.h"
-#include "lwip/inet.h"
 #include "lwip/sockets.h"
+#include "sip.h"
 #include <machine/endian.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -20,20 +18,8 @@
 
 extern const uint8_t
 	press_a_number_start[] asm("_binary_press_a_number_ulaw_start");
-extern const size_t press_a_number_end asm("_binary_press_a_number_ulaw_end");
-
-static char s_client_ip[16];
-static int s_rtp_sock;
-
-typedef struct {
-	uint32_t ip;
-	uint16_t port;
-	uint offset;
-	uint16_t seq;
-	uint32_t ts;
-	uint32_t ssrc;
-	esp_timer_handle_t timer;
-} rtp_ctx_t;
+extern const uint8_t
+	press_a_number_end[] asm("_binary_press_a_number_ulaw_end");
 
 typedef struct {
 	uint8_t hdr1;
@@ -43,9 +29,14 @@ typedef struct {
 	uint32_t ssrc;
 } rtp_hdr_t;
 
-static void rtp_callback(void *arg)
+void rtp_send_stream(int socket, sip_session_list_t *session)
 {
-	rtp_ctx_t *ctx = (rtp_ctx_t *)arg;
+	rtp_ctx_t *ctx = &session->session_data->rtp;
+
+	size_t total = press_a_number_end - press_a_number_start;
+	if (ctx->offset >= total) {
+		return;
+	}
 
 	char data[172];
 	memset(data + 12, 0xFF, 160);
@@ -58,16 +49,16 @@ static void rtp_callback(void *arg)
 	((rtp_hdr_t *)data)->ssrc = htonl(ctx->ssrc);
 
 	// copy data
-	memcpy(data + 12, press_a_number_start + ctx->offset,
-	       MIN(160, press_a_number_end - ctx->offset));
+	size_t n = total - ctx->offset;
+	memcpy(data + 12, press_a_number_start + ctx->offset, MIN(160, n));
 
 	struct sockaddr_in dest = {
 		.sin_family = AF_INET,
-		.sin_port = htons(ctx->port),
-		.sin_addr.s_addr = ctx->ip,
+		.sin_port = htons(session->session_data->remote_port),
+		.sin_addr.s_addr = session->session_data->remote_ip,
 	};
 
-	if (sendto(s_rtp_sock, data, 172, 0, (struct sockaddr *)&dest,
+	if (sendto(socket, data, 172, 0, (struct sockaddr *)&dest,
 		   sizeof(dest)) < 0) {
 		ESP_LOGE(TAG, "sendto failed: errno %d, %s", errno,
 			 strerror(errno));
@@ -76,58 +67,39 @@ static void rtp_callback(void *arg)
 	ctx->seq += 1;
 	ctx->ts += 160;
 	ctx->offset += 160;
-	if (ctx->offset >= press_a_number_end) {
-		esp_timer_stop(ctx->timer);
-		esp_timer_delete(ctx->timer);
-		free(ctx);
-	}
 }
 
-void start_rtp_session(uint32_t remote_ip, uint16_t remote_port)
+int parse_rtp_tel_event(char *buf, size_t buflen, sip_session_list_t *session)
 {
-	rtp_ctx_t *ctx = calloc(1, sizeof(rtp_ctx_t));
-	ctx->ip = remote_ip;
-	ctx->port = remote_port;
-
-	esp_fill_random(&ctx->seq, 2);
-	esp_fill_random(&ctx->ts, 4);
-	esp_fill_random(&ctx->ssrc, 4);
-
-	const esp_timer_create_args_t args = {
-		.callback = &rtp_callback,
-		.arg = ctx,
-		.name = "rtp",
-	};
-
-	if (esp_timer_create(&args, &ctx->timer) != ESP_OK) {
-		ESP_LOGE(TAG, "Cannot create retransmission timer");
-		free(ctx);
-	} else if (esp_timer_start_periodic(ctx->timer, (uint64_t)20000) !=
-		   ESP_OK) {
-		ESP_LOGE(TAG, "Cannot start retransmission timer");
-		esp_timer_delete(ctx->timer);
-		free(ctx);
+	if (buflen < 12 || (buf[0] >> 6) != 2) {
+		return -1;
 	}
-}
-
-void init_rtp(char client_ip[16])
-{
-	strncpy(s_client_ip, client_ip, sizeof(s_client_ip));
-
-	s_rtp_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
-	if (s_rtp_sock < 0) {
-		ESP_LOGE(TAG, "socket failed: errno %d", errno);
-		return;
+	if ((buf[1] & 0x7f) != 101) {
+		return -1;
 	}
 
-	struct sockaddr_in local = {
-		.sin_family = AF_INET,
-		.sin_port = htons(31338),
-		.sin_addr.s_addr = htonl(INADDR_ANY),
-	};
-	if (bind(s_rtp_sock, (struct sockaddr *)&local, sizeof(local)) < 0) {
-		ESP_LOGE(TAG, "bind failed: errno %d, %s", errno,
-			 strerror(errno));
-		return;
+	if (session == NULL) {
+		ESP_LOGE(TAG,
+			 "We received RTP packet for non-existing session");
+		return -1;
 	}
+
+	int off = 12 + 4 * (buf[0] & 0x0F); // skip CSRCs
+	if (buf[0] & 0x10) { // skip extension
+		if (buflen < off + 4)
+			return -1;
+		off += 4 + 4 * ((buf[off + 2] << 8) | buf[off + 3]);
+	}
+	if (buflen < off + 4 || buf[off] > 15)
+		return -1;
+
+	uint32_t ts = ((uint32_t)buf[4] << 24) | ((uint32_t)buf[5] << 16) |
+		      ((uint32_t)buf[6] << 8) | buf[7];
+
+	if (session->session_data->rtp.last_ts == ts) {
+		return -1;
+	}
+	session->session_data->rtp.last_ts = ts;
+
+	return buf[off];
 }

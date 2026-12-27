@@ -1,6 +1,5 @@
 #include "sdp.h"
 
-#include "utils.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "lwip/sockets.h"
@@ -97,12 +96,15 @@ size_t sdp_negotiation(const char *body, int bodylen, const char *client_ip,
 			interesting_c = true;
 			*remote_port = atoi(port);
 
-			res_body_len += snprintf(outbuf + res_body_len,
-						 outbuf_len - res_body_len,
-						 "m=audio 31338 RTP/AVP 0\r\n"
-						 "a=rtpmap:0 PCMU/8000\r\n"
-						 "a=ptime:20\r\n"
-						 "a=sendonly\r\n");
+			res_body_len +=
+				snprintf(outbuf + res_body_len,
+					 outbuf_len - res_body_len,
+					 "m=audio 31337 RTP/AVP 0 101\r\n"
+					 "a=rtpmap:0 PCMU/8000\r\n"
+					 "a=rtpmap:101 telephone-event/8000\r\n"
+					 "a=fmtp:101 0-15\r\n"
+					 "a=ptime:20\r\n"
+					 "a=sendonly\r\n");
 		} else if (body[0] == 'c') {
 			if (*remote_ip != -1 && !interesting_c) {
 				goto next;

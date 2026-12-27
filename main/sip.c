@@ -198,32 +198,7 @@ static char s_client_ip[16];
 static int s_sip_sock;
 static QueueHandle_t s_tx_queue;
 
-typedef enum {
-	NONE = 0,
-	REGISTRATION,
-	DECLINING,
-	ANSWERING,
-	IN_CALL,
-} sip_session_status_t;
-
 static int s_led_session_offset = 0;
-
-typedef struct {
-	uint8_t len;
-	uint8_t led_offset;
-	char data[255];
-	uint32_t remote_ip;
-	uint16_t remote_port;
-} sip_session_data_t;
-
-typedef struct sip_session_list_t {
-	char call_id[256];
-	// TODO tags & co, don't remember what i need
-	sip_session_status_t status;
-	sip_session_data_t *session_data;
-
-	struct sip_session_list_t *next;
-} sip_session_list_t;
 
 // there is only one task reading and deleting, and only one task creating and
 // inserting. one global lock should be fine, but keep in mind that there is
@@ -231,6 +206,25 @@ typedef struct sip_session_list_t {
 static SemaphoreHandle_t s_lock;
 static sip_session_list_t *s_sip_session_list = NULL;
 static _Atomic uint s_cseq = 1;
+
+static esp_timer_handle_t s_rtp_timer_handle;
+
+void rtp_tx_loop(void *arg)
+{
+	xSemaphoreTake(s_lock, portMAX_DELAY);
+
+	sip_session_list_t *cur = s_sip_session_list;
+	while (cur != NULL) {
+		if (cur->status == IN_CALL &&
+		    cur->session_data->remote_ip != -1 &&
+		    cur->session_data->remote_port != (uint16_t)-1) {
+			rtp_send_stream(s_sip_sock, cur);
+		}
+		cur = cur->next;
+	}
+
+	xSemaphoreGive(s_lock);
+}
 
 static uint cseq()
 {
@@ -325,6 +319,23 @@ static sip_session_list_t *find_sip_session(const char *call_id,
 
 	while (cur != NULL) {
 		if (strncmp(call_id, cur->call_id, call_id_len) == 0) {
+			xSemaphoreGive(s_lock);
+			return cur;
+		}
+		cur = cur->next;
+	}
+
+	xSemaphoreGive(s_lock);
+	return NULL;
+}
+
+static sip_session_list_t *find_sip_session_from_port(uint16_t port)
+{
+	xSemaphoreTake(s_lock, portMAX_DELAY);
+	sip_session_list_t *cur = s_sip_session_list;
+
+	while (cur != NULL) {
+		if (cur->session_data->remote_port == port) {
 			xSemaphoreGive(s_lock);
 			return cur;
 		}
@@ -924,9 +935,12 @@ static void handle_ack(struct phr_header *headers, size_t num_headers,
 			if (session->session_data->remote_ip != -1 &&
 			    session->session_data->remote_port !=
 				    (uint16_t)-1) {
-				start_rtp_session(
-					session->session_data->remote_ip,
-					session->session_data->remote_port);
+				esp_fill_random(&session->session_data->rtp.seq,
+						2);
+				esp_fill_random(&session->session_data->rtp.ts,
+						4);
+				esp_fill_random(
+					&session->session_data->rtp.ssrc, 4);
 			}
 		} else {
 			ESP_LOGE(TAG, "Acking a call in an undefined state");
@@ -992,9 +1006,11 @@ static void handle_info(struct phr_header *headers, size_t num_headers,
 				 sizeof(session->session_data->data) -
 					 session->session_data->len,
 				 "%d", signal);
+
+		set_leds(session->session_data->data,
+			 session->session_data->len,
+			 session->session_data->led_offset);
 	}
-	set_leds(session->session_data->data, session->session_data->len,
-		 session->session_data->led_offset);
 
 	send_ok_response(headers, num_headers, source, false);
 }
@@ -1080,6 +1096,31 @@ static void udp_rx_task(void *arg)
 			ESP_LOGE(TAG, "recvfrom failed: errno %d, %s", errno,
 				 strerror(errno));
 			vTaskDelay(pdMS_TO_TICKS(100));
+			continue;
+		}
+
+		if (buf[0] >> 7) {
+			// RTP
+
+			sip_session_list_t *session =
+				find_sip_session_from_port(
+					htons(source.sin_port));
+
+			int code = parse_rtp_tel_event(buf, buflen, session);
+			if (code < 0) {
+				continue;
+			}
+
+			if (session->session_data->len < 255) {
+				session->session_data
+					->data[session->session_data->len++] =
+					"0123456789*#ABCD"[code];
+
+				set_leds(session->session_data->data,
+					 session->session_data->len,
+					 session->session_data->led_offset);
+			}
+
 			continue;
 		}
 
@@ -1185,6 +1226,21 @@ void sip_client(char client_ip[16])
 		.sin_port = htons(CONFIG_ESP_SIP_SERVER_PORT),
 		.sin_addr.s_addr = inet_addr(CONFIG_ESP_SIP_SERVER)
 	};
+
+	const esp_timer_create_args_t args = {
+		.callback = &rtp_tx_loop,
+		.name = "rtp",
+	};
+
+	if (esp_timer_create(&args, &s_rtp_timer_handle) != ESP_OK) {
+		ESP_LOGE(TAG, "Cannot create retransmission timer");
+		// TODO
+	} else if (esp_timer_start_periodic(s_rtp_timer_handle,
+					    (uint64_t)20000) != ESP_OK) {
+		ESP_LOGE(TAG, "Cannot start retransmission timer");
+		esp_timer_delete(s_rtp_timer_handle);
+		// TODO
+	}
 
 	static char msg[2048];
 	while (1) {

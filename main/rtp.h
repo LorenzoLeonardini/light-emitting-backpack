@@ -1,6 +1,7 @@
 #pragma once
 
-#include <stdint.h>
+#include "sip.h"
+#include <sys/types.h>
 
-void init_rtp(char client_ip[16]);
-void start_rtp_session(uint32_t remote_ip, uint16_t remote_port);
+void rtp_send_stream(int socket, sip_session_list_t *session);
+int parse_rtp_tel_event(char *buf, size_t buflen, sip_session_list_t *session);
