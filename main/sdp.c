@@ -50,18 +50,17 @@ size_t sdp_negotiation(const char *body, int bodylen, const char *client_ip,
 		       uint16_t *remote_port)
 {
 	// time to parse sdp
-	char session_id[6];
-	esp_fill_random(session_id, sizeof(session_id));
+	uint32_t session_id = esp_random();
 	size_t res_body_len = snprintf(outbuf, outbuf_len,
 				       "v=0\r\n"
-				       "o=" USERNAME " " RNG_FORMAT
+				       "o=" USERNAME " %" PRIu32
 				       " 1 IN IP4 %s\r\n"
 				       "s=SIP Call\r\n"
 				       "c=IN IP4 %s\r\n"
 				       "b=RS:0\r\n"
 				       "b=RR:0\r\n"
 				       "t=0 0\r\n",
-				       RNG_BUF(session_id), client_ip, // o
+				       session_id, client_ip, // o
 				       client_ip // c
 	);
 
