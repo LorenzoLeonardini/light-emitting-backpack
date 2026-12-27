@@ -16,6 +16,7 @@
 #include "esp_wifi_service_selector.h"
 #include "esp_wifi_types_generic.h"
 #include "freertos/idf_additions.h"
+#include "esp_eap_client.h"
 #include "freertos/projdefs.h"
 #include "portmacro.h"
 #include <stddef.h>
@@ -127,11 +128,27 @@ esp_err_t wifi_connect(char ip[16])
 					&wifi_ip_event_handler, ip),
 				TAG, "Register WiFi event handler");
 
+	/* WPA3-Enterprise setup */
+	ESP_RETURN_ON_ERROR_LED(
+		esp_eap_client_set_identity((const unsigned char *)ESP_WIFI_SSID,
+					    strlen(ESP_WIFI_SSID)),
+		TAG, "Set EAP identity");
+	ESP_RETURN_ON_ERROR_LED(
+		esp_eap_client_set_username((const unsigned char *)ESP_WIFI_SSID,
+					    strlen(ESP_WIFI_SSID)),
+		TAG, "Set EAP username");
+	ESP_RETURN_ON_ERROR_LED(
+		esp_eap_client_set_password((const unsigned char *)ESP_WIFI_PASS,
+					    strlen(ESP_WIFI_PASS)),
+		TAG, "Set EAP password");
+	ESP_RETURN_ON_ERROR_LED(esp_wifi_sta_enterprise_enable(),
+				TAG, "Enable WPA Enterprise");
+
 	for (int attempt = 1; attempt <= ESP_MAXIMUM_RETRY; attempt++) {
-		ESP_LOGI(TAG, "Connecting to WiFi SSID:%s (attempt %d/%d)",
-			 ESP_WIFI_SSID, attempt, ESP_MAXIMUM_RETRY);
-		ret = esp_wifi_service_request_connect(
-			s_wifi_service, ESP_WIFI_SSID, ESP_WIFI_PASS, 10, 10);
+			ESP_LOGI(TAG, "Connecting to WiFi SSID:%s (attempt %d/%d)",
+				 ESP_WIFI_SSID, attempt, ESP_MAXIMUM_RETRY);
+			ret = esp_wifi_service_request_connect(
+				s_wifi_service, ESP_WIFI_SSID, "", 10, 10);
 		if (ret == ESP_OK) {
 			ESP_LOGI(TAG, "WiFi connected");
 
