@@ -9,6 +9,7 @@
 #include "freertos/idf_additions.h"
 #include "freertos/projdefs.h"
 #include "leds.h"
+#include "nvs.h"
 #include "portmacro.h"
 #include "rtp.h"
 #include "sdp.h"
@@ -52,6 +53,9 @@
 #define BUF_SIZE 2048
 
 static bool s_connected = false;
+
+static nvs_handle_t s_nvs_handle;
+static uint32_t s_call_count;
 
 static void lowercase(char *buf, size_t buf_len)
 {
@@ -800,13 +804,20 @@ static void handle_invite(struct phr_header *headers, size_t num_headers,
 		return;
 	}
 
-	ESP_LOGW(TAG, "Receiving call from %d", caller);
+	ESP_LOGW(TAG, "Receiving call from %d (this is the %dth call)", caller,
+		 s_call_count);
 
 	if (!check_rate_limit(caller)) {
 		ESP_LOGW(TAG, "%d is being rate limited", caller);
 		session->status = DECLINING;
 		decline_call(headers, num_headers, source);
 		return;
+	}
+
+	if (caller != ADMIN_EXTENSION) {
+		s_call_count++;
+		nvs_set_u32(s_nvs_handle, "call_count", s_call_count);
+		nvs_commit(s_nvs_handle);
 	}
 
 	session->status = ANSWERING;
@@ -1130,6 +1141,16 @@ void sip_client(char client_ip[16])
 {
 	s_connected = false;
 	debug_orange();
+
+	// TODO check err and early return with red led
+	if (nvs_open("led_strip", NVS_READWRITE, &s_nvs_handle) == ESP_OK) {
+		if (nvs_get_u32(s_nvs_handle, "call_count", &s_call_count) !=
+		    ESP_OK) {
+			s_call_count = 0;
+			nvs_set_u32(s_nvs_handle, "call_count", s_call_count);
+			nvs_commit(s_nvs_handle);
+		}
+	}
 
 	strncpy(s_client_ip, client_ip, sizeof(s_client_ip));
 
