@@ -772,8 +772,7 @@ static void handle_invite(struct phr_header *headers, size_t num_headers,
 			decline_call(headers, num_headers, source);
 			return;
 		} else if (session->status == ANSWERING) {
-			send_ok_response(headers, num_headers, source, true);
-			return;
+			goto send_response;
 		} else {
 			ESP_LOGE(TAG, "We are in an inconsistent invite state");
 			remove_sip_session(session);
@@ -833,6 +832,7 @@ static void handle_invite(struct phr_header *headers, size_t num_headers,
 	set_leds(session->session_data->data, session->session_data->len,
 		 session->session_data->led_offset);
 
+send_response:
 	// time to parse sdp
 	size_t res_body_len =
 		sdp_negotiation(body, bodylen, s_client_ip, s_rx_tmp_buf,
