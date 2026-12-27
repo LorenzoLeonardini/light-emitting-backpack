@@ -666,8 +666,6 @@ static void decline_call(struct phr_header *headers, size_t num_headers,
 static void send_ok_response(struct phr_header *headers, size_t num_headers,
 			     struct sockaddr_in *source, bool retx)
 {
-	char tag[6];
-	esp_fill_random(tag, sizeof(tag));
 	uint cseq_id;
 
 	const char *via_buf = NULL, *from_buf = NULL, *to_buf = NULL,
@@ -699,14 +697,14 @@ static void send_ok_response(struct phr_header *headers, size_t num_headers,
 			      "SIP/2.0 200 Ok\r\n"
 			      "Via: %.*s\r\n"
 			      "From: %.*s\r\n"
-			      "To: %.*s;tag=" RNG_FORMAT "\r\n"
+			      "To: %.*s\r\n"
 			      "Contact: <sip:%s@%s:31337;transport=udp>\r\n"
 			      "Call-ID: %.*s\r\n"
 			      "CSeq: %.*s\r\n"
 			      "User-Agent: LEB\r\n\r\n",
 			      via_buf_len, via_buf, /* Via */
 			      from_buf_len, from_buf, /* From */
-			      to_buf_len, to_buf, RNG_BUF(tag), /* To */
+			      to_buf_len, to_buf, /* To */
 			      USERNAME, s_client_ip, /* Contact */
 			      call_id_buf_len, call_id_buf, /* Call-ID */
 			      cseq_buf_len, cseq_buf // Cseq
