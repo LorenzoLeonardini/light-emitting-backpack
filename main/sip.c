@@ -988,9 +988,12 @@ static void handle_info(struct phr_header *headers, size_t num_headers,
 	int signal = -1;
 	sscanf(body, "Signal=%d", &signal);
 	if (session->session_data->len < 255) {
-		session->session_data->len += snprintf(
-			session->session_data->data,
-			sizeof(session->session_data->data), "%d", signal);
+		session->session_data->len +=
+			snprintf(session->session_data->data +
+					 session->session_data->len,
+				 sizeof(session->session_data->data) -
+					 session->session_data->len,
+				 "%d", signal);
 	}
 	set_leds(session->session_data->data, session->session_data->len,
 		 session->session_data->led_offset);
