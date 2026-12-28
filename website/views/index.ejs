@@ -135,6 +135,17 @@
                 margin-inline: auto;
                 display: block;
             }
+
+            @media screen and (max-width: 600px) {
+                main {
+                    padding-block: 1em;
+                }
+
+                .status {
+                    grid-template-columns: 1fr !important;
+                    grid-template-rows: 1fr 1fr;
+                }
+            }
         </style>
     </head>
     <body>
