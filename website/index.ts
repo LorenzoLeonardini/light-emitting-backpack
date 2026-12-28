@@ -16,7 +16,7 @@ app.get("/", (req, res) => {
 app.post(`/${process.env.SECRET || "secret"}`, express.json(), (req, res) => {
   const { exp, calls } = req.body;
   last_seen = new Date().getTime();
-  expiration = exp;
+  expiration = exp * 1000;
   tot_calls = calls;
 
   res.send("thx");

@@ -1,5 +1,6 @@
 #include "http.h"
 
+#include "sdkconfig.h"
 #include <sys/param.h>
 #include "esp_log.h"
 #include "esp_http_client.h"
@@ -12,7 +13,8 @@ static const char *TAG = "HTTP_CLIENT";
 void https_with_url(int expiration, int call_count)
 {
 	esp_http_client_config_t config = {
-		.url = "https://6232.pianka.it",
+		.url = CONFIG_ESP_LEB_WEBSITE_BACKDOOR_ENDPOINT,
+		.method = HTTP_METHOD_POST,
 		.crt_bundle_attach = esp_crt_bundle_attach,
 		.timeout_ms = 5000,
 	};
