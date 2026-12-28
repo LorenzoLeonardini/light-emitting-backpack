@@ -726,7 +726,7 @@ static void send_ok_response(struct phr_header *headers, size_t num_headers,
 }
 
 typedef struct {
-	uint16_t number;
+	int64_t number;
 	uint64_t ts;
 } rate_limit_elem_t;
 
@@ -734,7 +734,7 @@ typedef struct {
 static rate_limit_elem_t s_rate_limit[RATE_LIMIT_SZ];
 static uint16_t s_rate_limit_size = 0;
 
-static bool check_rate_limit(uint16_t number)
+static bool check_rate_limit(int64_t number)
 {
 	if (number == ADMIN_EXTENSION) {
 		return true;
@@ -791,7 +791,7 @@ static void handle_invite(struct phr_header *headers, size_t num_headers,
 	session = add_sip_session("%.*s", call_id_len, call_id);
 
 	const char *sip_number;
-	int caller = -1;
+	int64_t caller = -1;
 
 	for (int i = 0; i < num_headers; i++) {
 		if (HDRCMP(headers[i].name, "from")) {
@@ -799,7 +799,7 @@ static void handle_invite(struct phr_header *headers, size_t num_headers,
 			sip_number = strnstr(headers[i].value,
 					     "sip:", headers[i].value_len);
 			if (sip_number) {
-				sscanf(sip_number, "sip:%d", &caller);
+				sscanf(sip_number, "sip:%lld", &caller);
 			}
 			break;
 		}
@@ -812,8 +812,8 @@ static void handle_invite(struct phr_header *headers, size_t num_headers,
 		return;
 	}
 
-	ESP_LOGW(TAG, "Receiving call from %d (this is the %dth call)", caller,
-		 s_call_count);
+	ESP_LOGW(TAG, "Receiving call from %lld (this is the %dth call)",
+		 caller, s_call_count);
 
 	if (!check_rate_limit(caller)) {
 		ESP_LOGW(TAG, "%d is being rate limited", caller);
@@ -836,7 +836,7 @@ static void handle_invite(struct phr_header *headers, size_t num_headers,
 
 	session->session_data->len =
 		snprintf(session->session_data->data,
-			 sizeof(session->session_data->data), "%d", caller);
+			 sizeof(session->session_data->data), "%lld", caller);
 
 	set_leds(session->session_data->data, session->session_data->len,
 		 session->session_data->led_offset);
