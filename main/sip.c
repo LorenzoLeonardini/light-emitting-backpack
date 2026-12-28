@@ -8,6 +8,7 @@
 #include "esp_timer.h"
 #include "freertos/idf_additions.h"
 #include "freertos/projdefs.h"
+#include "http.h"
 #include "leds.h"
 #include "nvs.h"
 #include "portmacro.h"
@@ -552,6 +553,7 @@ static void handle_registration_response(sip_session_list_t *session,
 			debug_off();
 		}
 		ESP_LOGI(TAG, "Registration refreshed successfully!");
+		https_with_url(REGISTRATION_EXPIRATION, s_call_count);
 
 		remove_sip_session(session);
 		return;
@@ -1216,7 +1218,7 @@ void sip_client(char client_ip[16])
 	s_lock = xSemaphoreCreateMutex();
 	s_tx_queue = xQueueCreate(32, sizeof(udp_msg_t));
 	configASSERT(s_tx_queue);
-	configASSERT(xTaskCreate(udp_rx_task, "udp_rx", 4096, NULL, 5, NULL));
+	configASSERT(xTaskCreate(udp_rx_task, "udp_rx", 8192, NULL, 5, NULL));
 	configASSERT(xTaskCreate(udp_tx_task, "udp_tx", 4096, NULL, 5, NULL));
 
 	uuid_t call_id = uuid_create();

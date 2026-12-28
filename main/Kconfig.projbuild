@@ -92,3 +92,10 @@ menu "LED strip configuration"
             Single RGB channel max intensity, must be < 255
 
 endmenu
+
+menu "Website configuration"
+
+    config ESP_LEB_WEBSITE_BACKDOOR_ENDPOINT
+        string "Website ping HTTP endpoint"
+
+endmenu
