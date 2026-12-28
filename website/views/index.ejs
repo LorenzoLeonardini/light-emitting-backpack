@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>Light Emitting backpack</title>
+        <style>
+            /* Hack */
+
+            @font-face {
+                font-family: "Hack";
+                src:
+                    url("/fonts/Hack-Regular.woff2") format("woff2"),
+                    url("/fonts/Hack-Regular.woff") format("woff"),
+                    url("/fonts/Hack-Regular.ttf") format("truetype");
+                font-weight: 400;
+                font-style: normal;
+                font-display: swap;
+            }
+
+            @font-face {
+                font-family: "Hack";
+                src:
+                    url("/fonts/Hack-Bold.woff2") format("woff2"),
+                    url("/fonts/Hack-Bold.woff") format("woff"),
+                    url("/fonts/Hack-Bold.ttf") format("truetype");
+                font-weight: 700;
+                font-style: normal;
+                font-display: swap;
+            }
+
+            @font-face {
+                font-family: "Hack";
+                src:
+                    url("/fonts/Hack-Italic.woff2") format("woff2"),
+                    url("/fonts/Hack-Italic.woff") format("woff"),
+                    url("/fonts/Hack-Italic.ttf") format("truetype");
+                font-weight: 400;
+                font-style: italic;
+                font-display: swap;
+            }
+
+            @font-face {
+                font-family: "Hack";
+                src:
+                    url("/fonts/Hack-BoldItalic.woff2") format("woff2"),
+                    url("/fonts/Hack-BoldItalic.woff") format("woff"),
+                    url("/fonts/Hack-BoldItalic.ttf") format("truetype");
+                font-weight: 700;
+                font-style: italic;
+                font-display: swap;
+            }
+
+            /* Jersey 10 */
+
+            @font-face {
+                font-family: "Jersey 10";
+                src:
+                    url("/fonts/jersey-10-latin-400-normal.woff2")
+                        format("woff2"),
+                    url("/fonts/jersey-10-latin-400-normal.woff") format("woff"),
+                    url("/fonts/jersey-10-latin-400-normal.ttf")
+                        format("truetype");
+                font-weight: 400;
+                font-style: normal;
+                font-display: swap;
+            }
+
+            @font-face {
+                font-family: "Jersey 10";
+                src:
+                    url("/fonts/jersey-10-latin-ext-400-normal.woff2")
+                        format("woff2"),
+                    url("/fonts/jersey-10-latin-ext-400-normal.woff")
+                        format("woff"),
+                    url("/fonts/jersey-10-latin-ext-400-normal.ttf")
+                        format("truetype");
+                font-weight: 400;
+                font-style: normal;
+                font-display: swap;
+            }
+
+            body {
+                background-color: #031202;
+                color: #dfeed5;
+                font-family: "Hack", sans-serif;
+            }
+
+            main {
+                width: 100%;
+                margin-inline: auto;
+                max-width: 750px;
+                padding-inline: 1em;
+                padding-block: 2em;
+            }
+
+            h1 {
+                font-family: "Jersey 10", sans-serif;
+                font-size: 3em;
+                font-weight: normal;
+            }
+
+            .status {
+                display: grid;
+                grid-template-columns: 1fr 1fr;
+                gap: 1em;
+                margin-bottom: 2em;
+                font-weight: semibold;
+            }
+
+            .info-box {
+                padding: 1.2em;
+                color: #031202;
+            }
+
+            .info-box.online {
+                background-color: #7eae83;
+            }
+
+            .info-box.offline {
+                background-color: #eb6f83;
+            }
+
+            .info-box.calls {
+                background-color: #f28931;
+            }
+
+            a {
+                color: #f28931;
+                font-weight: semibold;
+            }
+
+            .leb-img {
+                width: 75%;
+                margin-inline: auto;
+                display: block;
+            }
+        </style>
+    </head>
+    <body>
+        <main>
+            <h1>Light Emitting Backpack (6232)</h1>
+            <div class="status">
+                <% if (online) { %>
+                <div class="info-box online">
+                    Backpack is <strong>online</strong>
+                </div>
+                <% } else { %>
+                <div class="info-box offline">
+                    Backpack is <strong>offline</strong>
+                </div>
+                <% } %>
+                <div class="info-box calls">
+                    Calls received: <strong><%= calls %></strong>
+                </div>
+            </div>
+            <p>
+                LEB (Light Emitting Backpack) is my attempt at bringing a
+                project to 40C3, having fun with the eventphone system.
+            </p>
+            <p>
+                An Arduino ESP32 is connected to the eventphone SIP network over
+                the congress WiFi, and is able to receive calls from any
+                internal number. Upon receiving a call an LED light strip
+                wrapping my backpack changes color based on the hash of the
+                number of the caller, and the digits they send over the phone.
+            </p>
+            <p>
+                <img class="leb-img" src="/leb.webp" alt="LEB picture" />
+            </p>
+            <p>
+                This project is also an attempt at getting back to writing C
+                code, and the quality of the codebase really reflects how long I
+                haven't written any low-level code. There are also a bunch of
+                edge cases, memory leaks, and the code needs a big refactor, but
+                I ended up having less time than expected to work on this
+                project.
+            </p>
+            <p>
+                LEB implements SIP, SDP, and RTP from scratch. This was needed
+                because the official esp_sip_service does not support DTMF over
+                SIP INFO requests.
+            </p>
+            <p>
+                The implementation does not follow the spec, but eventphone's
+                server doesn't either, so it's fine :)
+            </p>
+            <p>
+                Get the code here:
+                <a
+                    href="https://github.com/lorenzoLeonardini/light-emitting-backpack"
+                    target="_blank"
+                    >https://github.com/lorenzoLeonardini/light-emitting-backpack</a
+                >
+            </p>
+        </main>
+    </body>
+</html>
